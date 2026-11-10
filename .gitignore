@@ -1,0 +1,11 @@
+.env
+.venv/
+data/
+__pycache__/
+
+runtime/
+work/
+artifacts/
+node_modules/
+dist/
+*.tgz

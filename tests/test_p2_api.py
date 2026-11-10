@@ -1,0 +1,55 @@
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from reportlab.pdfgen.canvas import Canvas
+import backend.db.database as database
+import os
+os.environ['BIAOZHENG_TESTING']='1'
+from backend.main import app
+
+class P2ApiTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);(self.root/'data').mkdir()
+  self.patches=[patch.object(database,'DB_PATH',self.root/'db.sqlite'),patch.object(database,'DATA_DIR',self.root/'data'),patch('backend.api.routes.ROOT',self.root)]
+  for p in self.patches:p.start()
+  database.initialize();self.client=TestClient(app)
+ def tearDown(self):
+  self.client.close()
+  for p in self.patches:p.stop()
+  self.tmp.cleanup()
+ def test_pdf_upload_has_structured_blocks_and_deduplicates_bytes(self):
+  cid=self.client.post('/api/cases',json={'name':'隔离案例'}).json()['id']
+  data=io.BytesIO();c=Canvas(data,pagesize=(600,800));c.drawString(100,700,'Source evidence');c.save();raw=data.getvalue()
+  for name in ('A.pdf','B.pdf'):
+   r=self.client.post('/api/cases/'+cid+'/files',files={'files':(name,raw,'application/pdf')});self.assertEqual(r.status_code,200);self.assertNotIn('error',r.json()[0])
+  docs=self.client.get('/api/cases/'+cid).json()['files'];self.assertEqual(len(docs),2)
+  a,b=[self.root/'data'/d['id'] for d in docs];self.assertEqual(a.stat().st_ino,b.stat().st_ino)
+  with database.db() as conn:
+   jobs=conn.execute("SELECT status,pages_done,pages_total FROM parse_jobs ORDER BY rowid").fetchall()
+   self.assertEqual([tuple(j) for j in jobs],[('completed',1,1),('completed',1,1)])
+  parsed=self.client.get('/api/files/'+docs[0]['id']+'/parse').json();self.assertTrue(parsed['blocks']);self.assertIn('Source evidence',parsed['blocks'][0]['text']);self.assertEqual(parsed['blocks'][0]['page'],1);self.assertEqual(len(parsed['blocks'][0]['bbox']),4)
+ def test_encrypted_and_oversized_pdf_fail(self):
+  from pypdf import PdfWriter
+  cid=self.client.post('/api/cases',json={'name':'限制'}).json()['id'];out=io.BytesIO();w=PdfWriter();w.add_blank_page(width=100,height=100);w.encrypt('password');w.write(out)
+  r=self.client.post('/api/cases/'+cid+'/files',files={'files':('locked.pdf',out.getvalue(),'application/pdf')})
+  self.assertIn('error',r.json()[0]);self.assertFalse(self.client.get('/api/cases/'+cid).json()['files'])
+
+ def test_rejects_pdf_over_page_limit(self):
+  from pypdf import PdfWriter
+  cid=self.client.post('/api/cases',json={'name':'页数限制'}).json()['id'];out=io.BytesIO();w=PdfWriter()
+  for _ in range(151):w.add_blank_page(width=50,height=50)
+  w.write(out)
+  r=self.client.post('/api/cases/'+cid+'/files',files={'files':('many.pdf',out.getvalue(),'application/pdf')})
+  self.assertIn('超过 150 页',r.json()[0]['error']);self.assertFalse(self.client.get('/api/cases/'+cid).json()['files'])
+ def test_existing_material_can_be_indexed_without_overwrite(self):
+  import hashlib,json
+  cid=self.client.post('/api/cases',json={'name':'旧材料'}).json()['id'];raw='旧材料原文'.encode();fid='123456abcdef';(self.root/'data'/fid).write_bytes(raw)
+  with database.db() as conn:conn.execute('INSERT INTO files VALUES(?,?,?,?,?,?)',(fid,cid,'旧材料.txt',hashlib.sha256(raw).hexdigest(),json.dumps([{'location':'全文','text':'旧材料原文'}]),'.txt'))
+  self.assertEqual(self.client.get('/api/files/'+fid+'/parse').status_code,404)
+  self.assertEqual(self.client.post('/api/files/'+fid+'/parse').status_code,200)
+  self.assertEqual(self.client.get('/api/files/'+fid+'/parse').json()['blocks'][0]['text'],'旧材料原文')
+  self.assertEqual(self.client.post('/api/files/'+fid+'/parse').status_code,409)
+  self.assertEqual((self.root/'data'/fid).read_bytes(),raw)

@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+python-multipart
+pypdf
+openpyxl
+langgraph
+langchain-openai
+python-dotenv
+pypdfium2==4.30.0
+Pillow==12.3.0
+rapidocr==3.10.0
+onnxruntime==1.31.1
+reportlab==4.5.1

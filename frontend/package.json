@@ -1,0 +1,1 @@
+{"name":"biaozheng-workspace","private":true,"version":"0.1.0","type":"module","scripts":{"build":"vite build"},"dependencies":{"@tabler/core":"1.7.4","pdfjs-dist":"5.4.624"},"devDependencies":{"playwright-core":"^1.56.1","typescript":"5.9.3","vite":"7.2.2"}}

@@ -1,0 +1,24 @@
+"""Application entry point."""
+import os
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from backend.config import ROOT
+from backend.db import initialize, db
+from backend.api.routes import router
+from backend.api.p3 import router as p3_router
+
+if os.environ.get("BIAOZHENG_TESTING") != "1":
+    initialize()
+    with db() as c:
+        c.execute("UPDATE parse_jobs SET status='interrupted' WHERE status IN ('queued','running')")
+app = FastAPI(title='标证 · 围串标调查工作台')
+app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
+if (ROOT / 'frontend' / 'dist').is_dir():
+    app.mount('/workspace', StaticFiles(directory=ROOT / 'frontend' / 'dist'), name='workspace')
+app.include_router(router)
+app.include_router(p3_router)
+
+@app.exception_handler(Exception)
+async def safe_error(request: Request, exc: Exception):
+    return JSONResponse(status_code=500, content={'detail':'服务内部错误，请检查本地配置'})
