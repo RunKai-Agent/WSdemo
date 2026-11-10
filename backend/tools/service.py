@@ -78,6 +78,21 @@ def quote_rows(doc):
    result.append(value)
  return result,warnings
 
+def cached_result(tool,arguments,revision):
+ # Dependency inputs include all sources, their roles and the algorithm version.
+ functions={'compare_documents':compare_documents,'analyze_quote_pattern':compare_quotes,'extract_and_link_entities':extract_links,'screen_history':screen_history}
+ key=hashlib.sha256(json.dumps(['p7-cache-v2',tool,arguments],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+ with db() as c:row=c.execute('SELECT result_json FROM deterministic_cache WHERE cache_key=?',(key,)).fetchone()
+ if row:
+  result=ToolResult.model_validate(json.loads(row['result_json']));result.material_revision=revision;return result
+ result=functions[tool](*arguments,revision)
+ data=json.dumps(result.model_dump(),ensure_ascii=False)
+ if len(data.encode())<=1000000:
+  with db() as c:
+   c.execute('INSERT OR IGNORE INTO deterministic_cache(cache_key,result_json) VALUES(?,?)',(key,data))
+   c.execute('DELETE FROM deterministic_cache WHERE cache_key IN (SELECT cache_key FROM deterministic_cache ORDER BY rowid DESC LIMIT -1 OFFSET 200)')
+ return result
+
 def screen_case(case_id):
  revision,docs=load_case(case_id);results=[];warnings=[]
  too_large=[d['name'] for d in docs if d.get('parse_limit_exceeded')]
@@ -92,7 +107,7 @@ def screen_case(case_id):
  if len(bids)<2:results.append(ToolResult(status='needs_input',tool='compare_documents',material_revision=revision,warnings=['至少需要两份绑定投标人的投标文件']).model_dump())
  for a,b in combinations(bids,2):
   if a['bidder_id']==b['bidder_id']:continue
-  r=compare_documents(a['blocks'],b['blocks'],templates,revision);r.inputs={'a':a['id'],'b':b['id']};r.evidence_ids=sorted({m[k] for m in r.findings_candidates for k in ('left','right')} | {e[k] for e in r.exclusions for k in ('document','template')});results.append(r.model_dump())
+  r=cached_result('compare_documents',[a['blocks'],b['blocks'],templates],revision);r.inputs={'a':a['id'],'b':b['id']};r.evidence_ids=sorted({m[k] for m in r.findings_candidates for k in ('left','right')} | {e[k] for e in r.exclusions for k in ('document','template')});results.append(r.model_dump())
  quotes=[d for d in docs if d['role']=='quote' and d['bidder_id']]
  if len(quotes)>6:
   results.append(ToolResult(status='partial',tool='analyze_quote_pattern',material_revision=revision,warnings=['报价材料超过6份的演示上限，未执行报价比较']).model_dump())
@@ -100,12 +115,12 @@ def screen_case(case_id):
  if len(quotes)<2:results.append(ToolResult(status='needs_input',tool='analyze_quote_pattern',material_revision=revision,warnings=['至少需要两份绑定投标人的报价材料']).model_dump())
  for a,b in combinations(quotes,2):
   if a['bidder_id']==b['bidder_id']:continue
-  ra,wa=quote_rows(a);rb,wb=quote_rows(b);r=compare_quotes(ra,rb,revision);r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);r.evidence_ids=sorted({v[k] for v in r.metrics.get('items',[]) for k in ('a_source','b_source')});results.append(r.model_dump())
+  ra,wa=quote_rows(a);rb,wb=quote_rows(b);r=cached_result('analyze_quote_pattern',[ra,rb],revision);r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);r.evidence_ids=sorted({v[k] for v in r.metrics.get('items',[]) for k in ('a_source','b_source')});results.append(r.model_dump())
  if bids:
-  r=extract_links(bids,revision);r.evidence_ids=sorted({e for v in r.findings_candidates for e in v['sources']});results.append(r.model_dump())
+  r=cached_result('extract_and_link_entities',[bids],revision);r.evidence_ids=sorted({e for v in r.findings_candidates for e in v['sources']});results.append(r.model_dump())
  else:results.append(ToolResult(status='needs_input',tool='extract_and_link_entities',material_revision=revision,warnings=['没有绑定投标人的材料']).model_dump())
  histories=[d for d in docs if d['role']=='history']
- if not histories:results.append(screen_history('',revision).model_dump())
+ if not histories:results.append(cached_result('screen_history',[''],revision).model_dump())
  for d in histories:
   if not d['cells']:
    results.append(ToolResult(status='needs_input',tool='screen_history',material_revision=revision,inputs={'file_id':d['id']},warnings=['历史材料缺少可用的结构化单元格，请先解析']).model_dump());continue
@@ -113,7 +128,7 @@ def screen_case(case_id):
   if not re.fullmatch('[a-f0-9]{12}',fid) or path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=d['sha']:
    results.append(ToolResult(status='error',tool='screen_history',warnings=['历史文件缺失或哈希不符']).model_dump());continue
   if d['kind']!='.csv':results.append(ToolResult(status='needs_input',tool='screen_history',warnings=['历史数据需要UTF-8 CSV']).model_dump());continue
-  try:r=screen_history(path.read_text(encoding='utf-8-sig'),revision)
+  try:r=cached_result('screen_history',[path.read_text(encoding='utf-8-sig')],revision)
   except UnicodeError:r=ToolResult(status='error',tool='screen_history',warnings=['历史文件不是UTF-8'])
   r.inputs={'file_id':fid}
   flagged={f['project_id'] for f in r.findings_candidates}

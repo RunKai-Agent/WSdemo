@@ -1,0 +1,12 @@
+project_id,bidder_id,amount,currency,bid_status,winner,price_only
+H1,A,100,CNY,valid,true,true
+H1,B,101,CNY,valid,false,true
+H1,C,101,CNY,valid,false,true
+H2,A,100,CNY,valid,true,true
+H2,D,130,CNY,valid,false,true
+H3,B,100,CNY,valid,true,true
+H3,D,140,CNY,valid,false,true
+H4,A,100,CNY,valid,true,true
+H4,C,150,CNY,valid,false,true
+H5,B,100,CNY,valid,true,true
+H5,C,160,CNY,valid,false,true

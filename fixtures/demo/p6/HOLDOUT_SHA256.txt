@@ -1,0 +1,5 @@
+cb68fb60c446081a61010ed26c9cbd00b70ede836488cf624345c598460ba352  fixtures/demo/p6/HOLDOUT_独立/G投标文件.txt
+e2d78d15ec16b36f56f6a1320de8366c7db622de604af4f6720751371a0f4565  fixtures/demo/p6/HOLDOUT_独立/G报价.csv
+babe9ea28664b7fa79dd9074d28c4eab4f63a059259e01682d2973c864de7378  fixtures/demo/p6/HOLDOUT_独立/H投标文件.txt
+477ed6342bc1c0790dd95de7fd76e38be55369258ece7a880cddbb26b7e99073  fixtures/demo/p6/HOLDOUT_独立/H报价.csv
+848ba231efa7872623eef9167059a40adc6316d07b128182684e4ca06c7e2ef6  fixtures/demo/p6/HOLDOUT_独立/招标模板.txt

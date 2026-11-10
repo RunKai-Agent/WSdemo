@@ -2,6 +2,7 @@ import json, uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from backend.db import db
+from backend.db.reviews import insert_snapshot
 from backend.tools.service import screen_case,set_metadata
 
 router=APIRouter()
@@ -22,6 +23,7 @@ def run_screen(case_id:str):
  with db() as c:
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
   if not rev or rev['revision']!=result['material_revision']:raise HTTPException(409,'材料已变化，请重新初筛')
+  insert_snapshot(c,result)
   c.execute('INSERT INTO screen_runs(id,case_id,material_revision,result_json) VALUES(?,?,?,?)',(uuid.uuid4().hex,case_id,result['material_revision'],json.dumps(result,ensure_ascii=False)))
  return result
 

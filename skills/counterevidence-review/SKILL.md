@@ -1,0 +1,4 @@
+# 反证核查
+触发：每个拟提交的文本、价格或主体线索。允许工具：inspect_evidence、check_template_overlap、compare_documents、analyze_quote_pattern、extract_and_link_entities、request_materials。
+独立检查统一模板、统一费率、同名异人、OCR不确定及数据不足。提出可执行反证检查；没有证据时不得把可能解释写成事实。检查结果必须由工具返回，已解释的线索不得写成未解释。
+停止：至少执行一次与当前线索相关的反证工具，或明确请求缺失材料。输出支持、反证和未解决问题的证据编号。

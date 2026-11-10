@@ -1,0 +1,46 @@
+"""Case-scoped versioned findings and append-only human decisions."""
+import json,uuid
+from fastapi import APIRouter,HTTPException
+from pydantic import BaseModel,Field
+from typing import Literal
+from backend.db import db
+router=APIRouter()
+class Review(BaseModel):
+ decision:Literal['confirmed','excluded','needs_more']
+ note:str=Field(default='',max_length=2000)
+
+def version(row,c):
+ out=dict(row);out['evidence_ids']=json.loads(out.pop('evidence_json'));out['detail']=json.loads(out.pop('detail_json'))
+ out['reviews']=[dict(x) for x in c.execute('SELECT id,decision,note,created_at FROM finding_reviews WHERE version_id=? ORDER BY rowid',(out['id'],))]
+ return out
+@router.get('/api/cases/{case_id}/findings')
+def case_findings(case_id:str,status:str='',subject:str=''):
+ with db() as c:
+  rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
+  if not rev:raise HTTPException(404,'项目不存在')
+  rows=c.execute('''SELECT f.id AS finding_id,f.kind,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY vv.material_revision DESC LIMIT 1) WHERE f.case_id=? ORDER BY v.created_at DESC,f.id''',(case_id,)).fetchall()
+  out=[]
+  for row in rows:
+   item=version(row,c);item['stale']=item['material_revision']!=rev['revision']
+   if status and item['status']!=status:continue
+   if subject:
+    holders=[x['bidder_id'] or '' for eid in item['evidence_ids'] for x in c.execute('SELECT m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id))]
+    if subject not in json.dumps(item['detail'],ensure_ascii=False) and not any(subject in name for name in holders):continue
+   out.append(item)
+  return {'material_revision':rev['revision'],'findings':out}
+@router.get('/api/findings/{finding_id}/versions')
+def versions(finding_id:str):
+ with db() as c:
+  rows=c.execute('SELECT * FROM case_finding_versions WHERE finding_id=? ORDER BY material_revision DESC',(finding_id,)).fetchall()
+  if not rows:raise HTTPException(404,'线索不存在')
+  return {'versions':[version(r,c) for r in rows]}
+@router.post('/api/finding-versions/{version_id}/reviews',status_code=201)
+def review(version_id:str,body:Review):
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  row=c.execute('''SELECT v.*,r.revision FROM case_finding_versions v JOIN case_revisions r ON r.case_id=v.case_id WHERE v.id=?''',(version_id,)).fetchone()
+  if not row:raise HTTPException(404,'线索版本不存在')
+  latest=c.execute('SELECT id FROM case_finding_versions WHERE finding_id=? ORDER BY material_revision DESC LIMIT 1',(row['finding_id'],)).fetchone()
+  if row['material_revision']!=row['revision'] or latest['id']!=version_id:raise HTTPException(409,'材料或线索版本已变化，请重新初筛并复核')
+  rid=uuid.uuid4().hex;c.execute('INSERT INTO finding_reviews(id,version_id,decision,note) VALUES(?,?,?,?)',(rid,version_id,body.decision,body.note.strip()))
+ return {'id':rid,'decision':body.decision}

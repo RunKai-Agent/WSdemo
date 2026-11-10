@@ -61,9 +61,9 @@ def investigate(s:State):
   reply=model.invoke(messages);messages.append(reply)
   if not reply.tool_calls:
    final=str(reply.content);break
-  for call in reply.tool_calls[:3]:
+  for index,call in enumerate(reply.tool_calls):
    tool=toolmap.get(call['name'])
-   try:out=tool.invoke(call['args']) if tool else '工具不存在'
+   try:out='超出单轮工具调用上限' if index>=3 else (tool.invoke(call['args']) if tool else '工具不存在')
    except Exception as e:out='工具失败：'+str(e)[:200]
    trace.append({'step':'工具核查 · '+call['name'],'detail':json.dumps({'参数':call['args'],'结果':out},ensure_ascii=False)[:3000]})
    messages.append(ToolMessage(content=str(out),tool_call_id=call['id']))

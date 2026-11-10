@@ -38,6 +38,8 @@ def initialize():
         CREATE TABLE IF NOT EXISTS finding_versions(version_id INTEGER PRIMARY KEY AUTOINCREMENT,finding_id TEXT NOT NULL,run_id TEXT NOT NULL,title TEXT,detail TEXT,evidence TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(finding_id) REFERENCES findings(id));
         CREATE TABLE IF NOT EXISTS material_role_history(event_id INTEGER PRIMARY KEY AUTOINCREMENT,file_id TEXT NOT NULL,case_id TEXT NOT NULL,old_role TEXT,old_bidder TEXT,new_role TEXT NOT NULL,new_bidder TEXT,revision INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS screen_runs(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,result_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(case_id) REFERENCES cases(id));
+        CREATE TABLE IF NOT EXISTS report_snapshots(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,review_revision INTEGER NOT NULL,snapshot_hash TEXT NOT NULL,snapshot_json TEXT NOT NULL,html_blob BLOB NOT NULL,pdf_blob BLOB NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS deterministic_cache(cache_key TEXT PRIMARY KEY,result_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS parse_jobs(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,pages_done INTEGER NOT NULL DEFAULT 0,pages_total INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS document_parses(file_id TEXT PRIMARY KEY,parser_version TEXT NOT NULL,blocks_json TEXT NOT NULL,cells_json TEXT NOT NULL,quality_json TEXT NOT NULL,FOREIGN KEY(file_id) REFERENCES files(id));
         CREATE TABLE IF NOT EXISTS upload_failures(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,name TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(case_id) REFERENCES cases(id));
@@ -62,6 +64,8 @@ def initialize():
           INSERT OR IGNORE INTO document_metadata(file_id) VALUES(NEW.id);
         END;
         ''')
+        from backend.db.reviews import install
+        install(c)
         if not c.execute('SELECT 1 FROM schema_migrations WHERE version=1').fetchone():
             c.execute("INSERT OR IGNORE INTO document_metadata(file_id) SELECT id FROM files")
             c.execute("INSERT INTO finding_history(finding_id,case_id,kind,title,detail,evidence,status,event_type) SELECT id,case_id,kind,title,detail,evidence,status,'legacy_snapshot' FROM findings")

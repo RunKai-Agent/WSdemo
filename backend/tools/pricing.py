@@ -33,6 +33,8 @@ def compare_quotes(rows_a,rows_b,revision=0):
   valid.append({'key':key,'a_amount':str(av),'b_amount':str(bv),'a_source':x['source'],'b_source':y['source'],'a_quantity':str(x.get('quantity','')),'b_quantity':str(y.get('quantity','')),'currency':x['currency'],'tax_basis':x['tax_basis'],'ratio':str(bv/av),'difference':str(bv-av)})
  if len(valid)<5:return ToolResult(status='needs_input',tool='analyze_quote_pattern',material_revision=revision,metrics={'valid_count':len(valid),'items':valid},exclusions=exclusions,warnings=['有效匹配项不足5项'])
  ratios=[Decimal(x['ratio']) for x in valid];diffs=[Decimal(x['difference']) for x in valid];rm=median(ratios);dm=median(diffs)
+ for item,ratio,difference in zip(valid,ratios,diffs):
+  item['ratio_residual']=str(ratio-rm);item['difference_residual']=str(difference-dm)
  ratio_share=sum(abs(x-rm)<=Decimal('0.001') for x in ratios)/len(valid);diff_share=sum(abs(x-dm)<=Decimal('0.01') for x in diffs)/len(valid)
  patterns=[]
  if ratio_share>=0.8:patterns.append('固定比例')
