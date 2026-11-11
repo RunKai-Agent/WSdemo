@@ -11,7 +11,7 @@ from test_p3_tools import BASE, UNIQUE
 class P3ApiTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);(self.root/'data').mkdir()
-  self.patches=[patch.object(database,'DB_PATH',self.root/'db.sqlite'),patch.object(database,'DATA_DIR',self.root/'data'),patch('backend.api.routes.ROOT',self.root),patch('backend.tools.service.ROOT',self.root)]
+  self.patches=[patch.object(database,'DB_PATH',self.root/'db.sqlite'),patch.object(database,'DATA_DIR',self.root/'data'),patch('backend.api.routes.ROOT',self.root),patch('backend.tools.service.ROOT',self.root),patch('backend.agent.graph.DATA_DIR',self.root/'data')]
   for p in self.patches:p.start()
   database.initialize();self.client=TestClient(app)
   self.cid=self.client.post('/api/cases',json={'name':'测试'}).json()['id']
@@ -21,7 +21,7 @@ class P3ApiTests(unittest.TestCase):
   self.temp.cleanup()
  def add(self,name,text,role,bidder=''):
   r=self.client.post('/api/cases/'+self.cid+'/files',files={'files':(name,text.encode(),'text/plain')});self.assertEqual(r.status_code,200);self.assertNotIn('error',r.json()[0]);doc=next(x for x in self.client.get('/api/cases/'+self.cid).json()['files'] if x['name']==name)
-  self.assertEqual(self.client.put(f"/api/cases/{self.cid}/files/{doc['id']}/role",json={'role':role,'bidder_id':bidder}).status_code,200);return doc['id']
+  self.assertEqual(self.client.put(f"/api/cases/{self.cid}/files/{doc['id']}/role",json={'role':role,'bidder_id':bidder,**({'quote_basis':'unit_price'} if role=='quote' else {})}).status_code,200);return doc['id']
  def test_case_screen_and_evidence_access(self):
   self.add('模板.txt',BASE,'tender_template');self.add('甲.txt',BASE+'\n'+UNIQUE,'bid','甲');self.add('乙.txt',BASE+'\n'+UNIQUE,'bid','乙')
   history=Path('fixtures/demo/p3/history.csv').read_text();self.add('历史.csv',history,'history')

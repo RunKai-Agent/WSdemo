@@ -19,9 +19,12 @@ def case_findings(case_id:str,status:str='',subject:str=''):
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
   if not rev:raise HTTPException(404,'项目不存在')
   rows=c.execute('''SELECT f.id AS finding_id,f.kind,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY vv.material_revision DESC LIMIT 1) WHERE f.case_id=? ORDER BY v.created_at DESC,f.id''',(case_id,)).fetchall()
-  out=[]
+  out=[];file_hashes={}
   for row in rows:
    item=version(row,c);item['stale']=item['material_revision']!=rev['revision']
+   if item['kind'] in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
+    from backend.agent.graph import verify_id
+    item['invalid_source']=any(not verify_id(case_id,eid,file_hashes) for eid in item['evidence_ids']);item['stale']=item['stale'] or item['invalid_source']
    if status and item['status']!=status:continue
    if subject:
     holders=[x['bidder_id'] or '' for eid in item['evidence_ids'] for x in c.execute('SELECT m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id))]
@@ -42,5 +45,9 @@ def review(version_id:str,body:Review):
   if not row:raise HTTPException(404,'线索版本不存在')
   latest=c.execute('SELECT id FROM case_finding_versions WHERE finding_id=? ORDER BY material_revision DESC LIMIT 1',(row['finding_id'],)).fetchone()
   if row['material_revision']!=row['revision'] or latest['id']!=version_id:raise HTTPException(409,'材料或线索版本已变化，请重新初筛并复核')
+  kind=c.execute('SELECT kind FROM case_findings WHERE id=?',(row['finding_id'],)).fetchone()
+  if kind and kind['kind'] in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
+   from backend.agent.graph import verify_id
+   if any(not verify_id(row['case_id'],eid,{}) for eid in json.loads(row['evidence_json'])):raise HTTPException(409,'来源无效，请重新核对原件')
   rid=uuid.uuid4().hex;c.execute('INSERT INTO finding_reviews(id,version_id,decision,note) VALUES(?,?,?,?)',(rid,version_id,body.decision,body.note.strip()))
  return {'id':rid,'decision':body.decision}

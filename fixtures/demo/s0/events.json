@@ -1,0 +1,12 @@
+{
+ "synthetic": true,
+ "coverage": {"source_system":"demo","start":"2025-01-01T00:00:00Z","end":"2027-01-01T00:00:00Z","complete":true},
+ "events": [
+  {"event_id":"E1","source_system":"demo","external_event_id":"X1","case_id":"C1","lot_id":"L1","bidder_id":"A","event_type":"quote_submitted","occurred_at":"2026-01-01T00:00:00Z","received_at":"2026-01-01T00:00:01Z","payload":{"amount":"110","currency":"CNY","tax_basis":"含税","price_basis":"total"},"source_ref":"demo:X1","schema_version":1},
+  {"event_id":"E2","source_system":"demo","external_event_id":"X2","case_id":"C1","lot_id":"L1","bidder_id":"A","event_type":"document_required","occurred_at":"2026-01-01T00:00:00Z","received_at":"2026-01-01T00:00:01Z","payload":{"requirement_id":"R1","document_type":"资质证明","deadline":"2026-01-03T00:00:00Z"},"source_ref":"demo:X2","schema_version":1},
+  {"event_id":"E3","source_system":"demo","external_event_id":"X3","case_id":"C1","lot_id":"L1","bidder_id":"A","event_type":"document_reminded","occurred_at":"2026-01-02T00:00:00Z","received_at":"2026-01-02T00:00:01Z","payload":{"requirement_id":"R1"},"source_ref":"demo:X3","schema_version":1},
+  {"event_id":"E4","source_system":"demo","external_event_id":"X4","case_id":"C1","lot_id":"L1","bidder_id":"A","event_type":"presentation_withdrawn","occurred_at":"2026-01-04T00:00:00Z","received_at":"2026-01-04T00:00:01Z","payload":{"session_id":"S1"},"source_ref":"demo:X4","schema_version":1}
+ ],
+ "historical_adapter_response":{"bidder_ids":["A","B"],"coverage":{"start":"2025-01-01T00:00:00Z","end":"2027-01-01T00:00:00Z","complete":true},"records":[{"project_id":"P1","lot_id":"L1","bidder_id":"A","source_ref":"demo:H1"},{"project_id":"P1","lot_id":"L1","bidder_id":"B","source_ref":"demo:H2"}]},
+ "expected":{"high_deviation_vs_control_100":"0.10","common_project_count":1,"document_overdue_at_2026_01_04":true,"withdrawal_count":1}
+}

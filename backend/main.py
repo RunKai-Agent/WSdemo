@@ -10,6 +10,10 @@ from backend.api.p3 import router as p3_router
 from backend.api.agent import router as agent_router
 from backend.api.reviews import router as reviews_router
 from backend.api.reports import router as reports_router
+from backend.api.business_records import router as business_records_router
+from backend.api.quote_review import router as quote_review_router
+from backend.api.s8_records import router as s8_records_router
+from backend.api.s8_platform import router as s8_platform_router
 from backend.agent.store import initialize_agent
 from backend.jobs.agent import mark_recoverable
 
@@ -28,6 +32,10 @@ app.include_router(p3_router)
 app.include_router(agent_router)
 app.include_router(reviews_router)
 app.include_router(reports_router)
+app.include_router(business_records_router)
+app.include_router(quote_review_router)
+app.include_router(s8_records_router)
+app.include_router(s8_platform_router)
 
 @app.exception_handler(Exception)
 async def safe_error(request: Request, exc: Exception):

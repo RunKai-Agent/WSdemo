@@ -9,10 +9,11 @@ router=APIRouter()
 class MaterialRole(BaseModel):
  role: str
  bidder_id: str=Field(default='',max_length=100)
+ quote_basis: str | None = None
 
 @router.put('/api/cases/{case_id}/files/{file_id}/role')
 def update_role(case_id:str,file_id:str,body:MaterialRole):
- try:return set_metadata(case_id,file_id,body.role,body.bidder_id)
+ try:return set_metadata(case_id,file_id,body.role,body.bidder_id,body.quote_basis)
  except ValueError as e:raise HTTPException(422,str(e))
  except LookupError:raise HTTPException(404,'材料不存在')
 
@@ -39,6 +40,110 @@ def latest_screen(case_id:str):
 @router.get('/api/cases/{case_id}/evidence/{evidence_id}')
 def get_evidence(case_id:str,evidence_id:str):
  import json
+ if evidence_id.startswith(('business:','metadata:','s8platform:')):
+  from backend.tools.business_screen import read_business_source
+  from backend.tools.file_metadata import read_metadata_source
+  from backend.api.s8_platform import read_s8_platform_source
+  source=read_business_source(case_id,evidence_id) or read_metadata_source(case_id,evidence_id) or read_s8_platform_source(case_id,evidence_id)
+  if not source:raise HTTPException(404,'业务来源不存在')
+  return source
  with db() as c:r=c.execute('SELECT id,file_id,source_location,excerpt,content_hash FROM evidence_records WHERE id=? AND case_id=?',(evidence_id,case_id)).fetchone()
  if not r:raise HTTPException(404,'证据不存在')
+ from backend.agent.graph import verify_id
+ if not verify_id(case_id,evidence_id,{}):raise HTTPException(409,'原文来源已失效或原件被更改')
  out=dict(r);out['source_location']=json.loads(out['source_location']);return out
+
+class QuoteCounterEvidence(BaseModel):
+ code: str=Field(min_length=1,max_length=100)
+ spec: str=Field(min_length=1,max_length=200)
+ unit: str=Field(min_length=1,max_length=50)
+ evidence_id: str=Field(min_length=1,max_length=100)
+ note: str=Field(min_length=1,max_length=500)
+
+@router.post('/api/cases/{case_id}/quote-counterevidence')
+def register_quote_counterevidence(case_id:str,body:QuoteCounterEvidence):
+ from backend.agent.graph import verify_id
+ if not verify_id(case_id,body.evidence_id,{}):raise HTTPException(422,'无效或不属于本项目的证据')
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  row=c.execute("SELECT m.role FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.case_id=? AND e.id=?",(case_id,body.evidence_id)).fetchone()
+  if not row or row['role'] not in ('tender_template','supplement'):raise HTTPException(422,'依据须来自标注为招标模板或补充材料的原件')
+  c.execute('UPDATE case_revisions SET revision=revision+1 WHERE case_id=?',(case_id,))
+  rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()['revision']
+  ident=uuid.uuid4().hex
+  c.execute('INSERT INTO quote_counterevidence(id,case_id,code,spec,unit,evidence_id,note,revision) VALUES(?,?,?,?,?,?,?,?)',(ident,case_id,body.code.strip(),body.spec.strip(),body.unit.strip(),body.evidence_id,body.note.strip(),rev))
+ return {'id':ident,'material_revision':rev,'notice':'人工标注的依据，仍需核验其适用性'}
+
+@router.get('/api/cases/{case_id}/files/{file_id}/declared-metadata')
+def declared_metadata(case_id:str,file_id:str):
+ import hashlib,re
+ from backend.config import DATA_DIR
+ from backend.ingestion.file_metadata import extract_file_metadata
+ if not re.fullmatch(r'[0-9a-f]{12}',file_id):raise HTTPException(404,'材料不存在')
+ with db() as c:row=c.execute('SELECT f.kind,f.sha,f.name FROM files f WHERE f.id=? AND f.case_id=?',(file_id,case_id)).fetchone()
+ if not row:raise HTTPException(404,'材料不存在')
+ path=DATA_DIR/file_id
+ if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(DATA_DIR.resolve()):raise HTTPException(404,'原件不存在')
+ raw=path.read_bytes()
+ if hashlib.sha256(raw).hexdigest()!=row['sha']:raise HTTPException(409,'原件哈希不一致')
+ try:result=extract_file_metadata(raw,row['kind'])
+ except ValueError as exc:raise HTTPException(422,str(exc))
+ return {'source_type':'declared_file_metadata','file_id':file_id,'name':row['name'],'sha256':row['sha'],**result}
+
+class ConfirmedBidderName(BaseModel):
+ bidder_id: str=Field(min_length=1,max_length=100)
+ name: str=Field(min_length=4,max_length=200)
+ evidence_id: str=Field(min_length=1,max_length=100)
+
+@router.post('/api/cases/{case_id}/confirmed-bidder-names')
+def confirm_bidder_name(case_id:str,body:ConfirmedBidderName):
+ from backend.agent.graph import verify_id
+ if not verify_id(case_id,body.evidence_id,{}):raise HTTPException(422,'来源无效或不属于当前项目')
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  row=c.execute('SELECT e.excerpt,m.bidder_id,m.role FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(body.evidence_id,case_id)).fetchone()
+  if not row or row['role']!='bid' or row['bidder_id']!=body.bidder_id or body.name not in row['excerpt']:raise HTTPException(422,'来源必须是该投标人的投标文件，且原文包含确认名称')
+  exists=c.execute('SELECT id FROM confirmed_bidder_names WHERE case_id=? AND bidder_id=? AND name=? AND evidence_id=?',(case_id,body.bidder_id,body.name,body.evidence_id)).fetchone()
+  if exists:return {'id':exists['id'],'replayed':True}
+  c.execute('UPDATE case_revisions SET revision=revision+1 WHERE case_id=?',(case_id,));rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()['revision'];ident=uuid.uuid4().hex
+  c.execute('INSERT INTO confirmed_bidder_names(id,case_id,bidder_id,name,evidence_id,revision) VALUES(?,?,?,?,?,?)',(ident,case_id,body.bidder_id,body.name,body.evidence_id,rev))
+ return {'id':ident,'replayed':False,'material_revision':rev}
+
+@router.get('/api/cases/{case_id}/confirmed-bidder-names')
+def list_confirmed_bidder_names(case_id:str):
+ with db() as c:
+  if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
+  rows=c.execute('SELECT id,bidder_id,name,evidence_id,revision,created_at FROM confirmed_bidder_names WHERE case_id=? ORDER BY revision',(case_id,)).fetchall()
+ return {'names':[dict(row) for row in rows]}
+
+@router.get('/api/cases/{case_id}/files/{file_id}/name-sources')
+def list_bid_name_sources(case_id:str,file_id:str):
+ from backend.tools.service import load_case
+ try:_,docs=load_case(case_id)
+ except LookupError:raise HTTPException(404,'项目不存在')
+ doc=next((x for x in docs if x['id']==file_id and x['role']=='bid' and x['bidder_id']),None)
+ if not doc:raise HTTPException(404,'未找到已绑定主体的投标材料')
+ return {'sources':[{'id':x['source'],'text':x['text']} for x in doc['blocks']]}
+
+
+class ConfirmedBidderIdentifier(BaseModel):
+ bidder_id:str=Field(min_length=1,max_length=100)
+ identifier:str=Field(min_length=18,max_length=18)
+ evidence_id:str=Field(min_length=1,max_length=100)
+
+@router.post('/api/cases/{case_id}/confirmed-bidder-identifiers')
+def confirm_bidder_identifier(case_id:str,body:ConfirmedBidderIdentifier):
+ from backend.agent.graph import verify_id
+ from backend.tools.s8_identity import valid_identifier
+ code=body.identifier.upper()
+ if not valid_identifier(code,'统一社会信用代码'):raise HTTPException(422,'统一社会信用代码格式或校验位无效')
+ if not verify_id(case_id,body.evidence_id,{}):raise HTTPException(422,'来源无效或不属于当前项目')
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  row=c.execute('SELECT e.excerpt,m.bidder_id,m.role FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(body.evidence_id,case_id)).fetchone()
+  if not row or row['role']!='bid' or row['bidder_id']!=body.bidder_id or code not in row['excerpt'].upper():raise HTTPException(422,'来源必须是该投标人的材料且包含该代码')
+  existing=c.execute('SELECT id FROM confirmed_bidder_identifiers WHERE case_id=? AND bidder_id=? AND identifier=? AND evidence_id=?',(case_id,body.bidder_id,code,body.evidence_id)).fetchone()
+  if existing:return {'id':existing['id'],'replayed':True}
+  c.execute('UPDATE case_revisions SET revision=revision+1 WHERE case_id=?',(case_id,));rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()['revision'];ident=uuid.uuid4().hex
+  c.execute('INSERT INTO confirmed_bidder_identifiers(id,case_id,bidder_id,identifier,evidence_id,revision) VALUES(?,?,?,?,?,?)',(ident,case_id,body.bidder_id,code,body.evidence_id,rev))
+ return {'id':ident,'revision':rev,'replayed':False}

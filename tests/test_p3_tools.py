@@ -9,7 +9,7 @@ BASE='施工现场实施封闭管理并设置专职安全人员确保所有工�
 UNIQUE='质量管理计划采用特殊工序编号编号零九并在每周三下午三时实施交叉检查和记录。'
 
 def block(text,source):return {'text':text,'source':source}
-def quote(n,amount,category='普通',source=None):return {'code':str(n),'spec':'规格','unit':'项','amount':str(amount),'currency':'CNY','tax_basis':'含税','category':category,'source':source or f'报价!B{n}'}
+def quote(n,amount,category='普通',source=None):return {'code':str(n),'spec':'规格','unit':'项','amount':str(amount),'price_basis':'unit_price','currency':'CNY','tax_basis':'含税','category':category,'source':source or f'报价!B{n}'}
 
 class TextTests(unittest.TestCase):
  def test_template_only_is_excluded(self):

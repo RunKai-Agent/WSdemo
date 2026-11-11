@@ -1,0 +1,21 @@
+{
+  "synthetic": true,
+  "rules_version": "S0-v1",
+  "cases": [
+    {"id":"high-positive","rule":"HIGH-CONTROL/v1","input":{"quote":"110","control":"100","currency":"CNY","tax_basis":"含税","price_basis":"total"},"expected":{"deviation":"0.10","candidate":true}},
+    {"id":"high-normal","rule":"HIGH-PEERS/v1","input":{"quote":"100","other_quotes":["100","110"],"currency":"CNY","tax_basis":"含税","price_basis":"total"},"expected":{"baseline":"105","deviation":"-0.047619047619047619","candidate":false}},
+    {"id":"high-missing","rule":"HIGH-CONTROL/v1","input":{"quote":"110"},"expected":{"status":"needs_input"}},
+    {"id":"history-unconnected","rule":"CO-BID/v1","input":{"adapter":"unconnected","bidder_ids":["A","B"]},"expected":{"status":"needs_input","count":null}},
+    {"id":"history-positive","rule":"CO-BID/v1","input":{"bidder_ids":["A","B"],"records":[{"project_id":"P1","lot_id":"L1","bidders":["A","B"],"source_ref":"synthetic:1"},{"project_id":"P1","lot_id":"L1","bidders":["A","B"],"source_ref":"synthetic:2"}]},"expected":{"count":1}},
+    {"id":"missing-overdue","rule":"MISSING/v1","input":{"required":true,"reminded":true,"deadline":"2026-01-01T00:00:00Z","evaluated":"2026-01-02T00:00:00Z","submitted_at":null,"coverage_complete":true},"expected":{"overdue":true,"currently_missing":true}},
+    {"id":"missing-not-reminded","rule":"MISSING/v1","input":{"required":true,"reminded":false,"deadline":"2026-01-01T00:00:00Z","evaluated":"2026-01-02T00:00:00Z","submitted_at":null,"coverage_complete":true},"expected":{"overdue":false}},
+    {"id":"missing-unknown","rule":"MISSING/v1","input":{"required":true,"reminded":true,"deadline":"2026-01-01T00:00:00Z","evaluated":"2026-01-02T00:00:00Z","coverage_complete":false},"expected":{"status":"needs_input"}},
+    {"id":"withdraw-count","rule":"WITHDRAW/v1","input":{"coverage_complete":true,"events":[{"session_id":"S1","type":"withdrawn"},{"session_id":"S1","type":"withdrawn"},{"session_id":"S2","type":"cancelled"}]},"expected":{"count":1}},
+    {"id":"withdraw-unknown","rule":"WITHDRAW/v1","input":{"coverage_complete":false,"events":[]},"expected":{"status":"needs_input","count":null}},
+    {"id":"ratio","rule":"QUOTE-RATIO/v1","input":{"a":[10,20,30,40,50],"b":[20,40,60,80,100]},"expected":{"median":"2","share":"1","candidate":true}},
+    {"id":"difference","rule":"QUOTE-DIFF/v1","input":{"a":[10,20,30,40,50],"b":[13,23,33,43,53]},"expected":{"median":"3","share":"1","candidate":true}},
+    {"id":"linear","rule":"QUOTE-LINEAR/v1","input":{"a":[10,20,30,40,50],"b":[23,43,63,83,103]},"expected":{"a":"2","b":"3","share":"1","candidate":true}},
+    {"id":"repeat","rule":"QUOTE-REPEAT/v1","input":{"a":[10,20,30,40,50],"b":[10,20,30,40,50]},"expected":{"share":"1","candidate":true}},
+    {"id":"repeat-excluded","rule":"QUOTE-REPEAT/v1","input":{"a":[10,20,30,40,50],"b":[10,20,30,40,50],"all_category":"统一价","source_ref":"synthetic:template"},"expected":{"valid_count":0,"status":"needs_input"}}
+  ]
+}

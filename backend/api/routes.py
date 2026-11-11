@@ -2,7 +2,7 @@ import os, io, json, hashlib, re, uuid, asyncio
 from pathlib import Path
 from datetime import datetime, timezone
 from fastapi import APIRouter, UploadFile, File, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pypdf import PdfReader
 from openpyxl import load_workbook
 from backend.config import ROOT
@@ -47,7 +47,7 @@ def case(case_id:str):
  with db() as c:
   item=c.execute('SELECT * FROM cases WHERE id=?',(case_id,)).fetchone()
   if not item:raise HTTPException(404,'项目不存在')
-  files=[dict(x) for x in c.execute('SELECT f.id,f.name,f.sha,f.kind,f.content,m.role,m.bidder_id FROM files f LEFT JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=?',(case_id,))]
+  files=[dict(x) for x in c.execute('SELECT f.id,f.name,f.sha,f.kind,f.content,m.role,m.bidder_id,(SELECT basis FROM quote_basis_history q WHERE q.file_id=f.id ORDER BY id DESC LIMIT 1) AS quote_basis FROM files f LEFT JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=?',(case_id,))]
   for f in files:
    pages=json.loads(f.pop('content')); f['parse_status']='extracted' if any(p.get('text','').strip() for p in pages) else 'no_text'; f['page_count']=len(pages)
   failures=[dict(x) for x in c.execute('SELECT id,name,reason,created_at FROM upload_failures WHERE case_id=? ORDER BY created_at DESC LIMIT 50',(case_id,))]
@@ -139,7 +139,21 @@ def file(fid:str):
  with db() as c:row=c.execute('SELECT name,kind FROM files WHERE id=?',(fid,)).fetchone()
  source = ROOT / 'data' / fid
  if not re.fullmatch(r'[0-9a-f]{12}',fid) or not row or source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to((ROOT / 'data').resolve()): raise HTTPException(404,'文件不存在')
- return FileResponse(source,media_type='application/pdf' if row['kind']=='.pdf' else 'application/octet-stream',filename=row['name'],content_disposition_type='inline')
+ return FileResponse(source,media_type={'.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}.get(row['kind'],'application/octet-stream'),filename=row['name'],content_disposition_type='inline')
+
+@router.get('/api/files/{fid}/image-preview')
+def image_preview(fid:str):
+ from backend.ingestion.structured import normalized_image
+ if not re.fullmatch(r'[0-9a-f]{12}',fid):raise HTTPException(404,'文件不存在')
+ with db() as c:row=c.execute('SELECT sha,kind FROM files WHERE id=?',(fid,)).fetchone()
+ path=ROOT/'data'/fid
+ if not row or row['kind'] not in ('.png','.jpg','.jpeg') or path.is_symlink() or not path.is_file():raise HTTPException(404,'图片不存在')
+ raw=path.read_bytes()
+ if hashlib.sha256(raw).hexdigest()!=row['sha']:raise HTTPException(409,'原件哈希不匹配')
+ try:
+  img,_=normalized_image(raw,row['kind']);buf=io.BytesIO();img.save(buf,format='PNG');img.close()
+  return Response(content=buf.getvalue(),media_type='image/png',headers={'Cache-Control':'no-store'})
+ except ValueError:raise HTTPException(422,'图片无法解码')
 
 @router.post('/api/cases/{case_id}/run')
 def run(case_id:str):

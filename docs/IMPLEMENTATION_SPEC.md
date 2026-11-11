@@ -271,3 +271,11 @@ State 仅持有案例/版本/证据 ID、假设、待办、材料缺口、工具
 ## 13. 可直接交给 Terra 的指令
 
 > 在 `/Users/mike_cheng/Desktop/bid-investigation-agent` 执行开发。先读 AGENTS.md、docs/IMPLEMENTATION_SPEC.md 和 docs/PROGRESS.md，按 P0→P7 顺序完成。用户已授权本地实现、依赖安装和有界Qwen验收；配置已在.env，不输出密钥。每包达到对应验收门槛后记录证据并继续下一包，不等用户逐步批准。现有代码只是待重构原型，不能把曾经一次API成功当最终验收。所有必做功能完成、T01–T16通过、真实工具调用和补材料复查验证后再交付。Cardinal按规格接通合成历史数据；BGE-M3保持条件范围，不擅自训练模型或扩展产品范围。
+
+## 14. 用户新增范围（S0–S6）
+
+新增陪标事实、报价规律与照片识别的任务范围和验收见 `docs/SUPPLEMENT_IMPLEMENTATION_SPEC.md`；S0 冻结口径见 `docs/S0_RULES.md`。其状态独立于 P0–P7，用户要求先执行 S0，其他包不自动开始。
+
+## 15. S8 单点核查补充规格
+
+实施范围、数据契约和 V01–V15 验收见 `docs/S8_IMPLEMENTATION_SPEC.md`；冻结规则见 `docs/S8_RULES.md`。状态以 `docs/PROGRESS.md` 为准，S8 尚未验收前不得当作已交付。

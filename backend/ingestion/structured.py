@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Any
 import pypdfium2 as pdfium
 from openpyxl import load_workbook
+from PIL import Image, ImageOps, UnidentifiedImageError
+import warnings
 
 _ocr_lock = threading.Lock()
 _ocr = None
@@ -32,6 +34,9 @@ def parse_pdf(raw:bytes, progress=None) -> dict[str,Any]:
                 w,h=page.get_size(); textpage=page.get_textpage(); text=textpage.get_text_bounded()
                 page_blocks=[]
                 if text.strip():
+                    # Text-layer pages may also contain raster images (e.g. a header plus a scan).
+                    # We do not assume the embedded image was covered by text extraction.
+                    has_images=any(getattr(obj,"type",None)==pdfium.raw.FPDF_PAGEOBJ_IMAGE for obj in page.get_objects())
                     for k in range(textpage.count_rects()):
                         rect=textpage.get_rect(k); value=textpage.get_text_bounded(*rect).strip()
                         if value: page_blocks.append({'page':i+1,'bbox':_bbox(rect,w,h),'text':value,'method':'pdf_text','quality_flags':[]})
@@ -52,14 +57,49 @@ def parse_pdf(raw:bytes, progress=None) -> dict[str,Any]:
                     for block in page_blocks:
                         block['bbox']=None
                         block['quality_flags'].append('rotated_page_coordinates_unverified')
-                pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'status':'ok' if text.strip() else 'no_text'})
+                mixed=bool(text.strip() and any(b['method']=='pdf_text' for b in page_blocks) and has_images)
+                if mixed:
+                    for block in page_blocks:block['quality_flags'].append('mixed_pdf_image_unchecked')
+                pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'status':'partial' if mixed else ('ok' if text.strip() else 'no_text')})
                 blocks.extend(page_blocks)
                 if progress: progress(i+1,len(doc))
             finally:
                 if textpage is not None: textpage.close()
                 page.close()
     finally:doc.close()
-    return {'pages':pages,'blocks':blocks,'cells':[],'quality_flags':['ocr_requires_review'] if any(b['method']=='ocr' for b in blocks) else []}
+    return {'pages':pages,'blocks':blocks,'cells':[],'quality_flags':(['ocr_requires_review'] if any(b['method']=='ocr' for b in blocks) else [])+(['mixed_pdf_image_unchecked'] if any(p['status']=='partial' for p in pages) else [])}
+
+
+MAX_IMAGE_PIXELS=25_000_000
+
+def normalized_image(raw:bytes, ext:str):
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            img=Image.open(io.BytesIO(raw))
+            if img.format not in ('JPEG','PNG') or (ext=='.png') != (img.format=='PNG'):
+                img.close(); raise ValueError('图片格式与扩展名不一致，仅支持 JPEG 和 PNG')
+            if img.width<=0 or img.height<=0 or img.width*img.height>MAX_IMAGE_PIXELS:
+                img.close(); raise ValueError('图片像素超过安全上限')
+            orientation=img.getexif().get(274,1)
+            oriented=ImageOps.exif_transpose(img).convert('RGB')
+            img.close()
+            return oriented,orientation
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise ValueError('图片损坏或尺寸超过安全上限') from exc
+
+def parse_image(raw:bytes,ext:str,progress=None):
+    image,orientation=normalized_image(raw,ext)
+    try:
+        w,h=image.size; result=_recognize(image);blocks=[]
+        for text,box in zip(result.txts or (),result.boxes if result.boxes is not None else ()):
+            xs=[float(p[0])/w for p in box];ys=[float(p[1])/h for p in box]
+            bbox=[max(0,min(1,min(xs))),max(0,min(1,min(ys))),max(0,min(1,max(xs))),max(0,min(1,max(ys)))]
+            blocks.append({'page':1,'bbox':bbox,'text':text,'method':'ocr','quality_flags':['verify_ocr','image_quality_unverified']})
+        text='\n'.join(b['text'] for b in blocks)
+        if progress:progress(1,1)
+        return {'pages':[{'location':'图片','text':text,'width':w,'height':h,'exif_orientation':orientation,'status':'review' if text else 'no_text'}],'blocks':blocks,'cells':[],'quality_flags':['ocr_requires_review','image_quality_unverified']+(['no_text'] if not text else [])}
+    finally:image.close()
 
 def parse_table(raw:bytes,ext:str) -> dict[str,Any]:
     cells=[];pages=[]
@@ -95,8 +135,9 @@ def parse_table(raw:bytes,ext:str) -> dict[str,Any]:
 
 def parse_structured(raw:bytes,ext:str,progress=None)->dict[str,Any]:
     if ext=='.pdf':return parse_pdf(raw,progress)
+    if ext in ('.jpg','.jpeg','.png'):return parse_image(raw,ext,progress)
     if ext in ('.xlsx','.csv'):return parse_table(raw,ext)
     if ext=='.txt':
         text=raw.decode('utf-8-sig');lines=text.splitlines()
         return {'pages':[{'location':'全文','text':text}],'blocks':[{'line':i,'text':line,'method':'text','quality_flags':[]} for i,line in enumerate(lines,1)],'cells':[],'quality_flags':[]}
-    raise ValueError('仅支持 PDF、XLSX、CSV、TXT')
+    raise ValueError('仅支持 PDF、XLSX、CSV、TXT、JPG、JPEG、PNG')

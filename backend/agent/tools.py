@@ -1,16 +1,17 @@
 """Allow-listed case-scoped tools with idempotent receipts."""
-import hashlib,json,time
+import hashlib,json,time,re
 from pydantic import BaseModel,Field
 from typing import Literal
 from backend.db import db
-from backend.tools.service import load_case,quote_rows,screen_case
+from backend.tools.redaction import redact_identifiers
+from backend.tools.service import load_case,quote_rows,screen_case,quote_counterevidence,apply_quote_counterevidence
 from backend.tools.text_compare import compare_documents
 from backend.tools.pricing import compare_quotes
 from backend.tools.entities import extract_links
 from backend.agent import store
 
 class Action(BaseModel):
- tool: Literal['inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','request_materials','finish']
+ tool: Literal['inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents','request_materials','finish']
  evidence_id: str=''
  file_a: str=''
  file_b: str=''
@@ -26,10 +27,22 @@ def execute(run_id,action:Action):
   store.emit(run_id,'tool_cached',{'tool':action.tool,'request_key':key});return json.loads(cached['result_json'])
  store.reserve_tool(run_id);started=time.monotonic();result={}
  if action.tool=='inspect_evidence':
-  with db() as c:r=c.execute('SELECT id,file_id,source_location,excerpt,content_hash FROM evidence_records WHERE id=? AND case_id=?',(action.evidence_id,case_id)).fetchone()
-  if not r:result={'status':'error','reason':'证据不存在或不属于当前案件'}
+  if action.evidence_id.startswith(('business:','metadata:','s8platform:')):
+   from backend.tools.business_screen import read_business_source
+   from backend.tools.file_metadata import read_metadata_source
+   from backend.api.s8_platform import read_s8_platform_source
+   source=read_business_source(case_id,action.evidence_id) or read_metadata_source(case_id,action.evidence_id) or read_s8_platform_source(case_id,action.evidence_id)
+   result={'status':'ok','evidence':source} if source else {'status':'error','reason':'业务记录不存在或不属于当前案件'}
+   r=None
   else:
-   r=dict(r);r['source_location']=json.loads(r['source_location']);r['excerpt_truncated']=len(r['excerpt'])>1600;r['excerpt']=r['excerpt'][:1600];result={'status':'ok','evidence':r}
+   with db() as c:r=c.execute('SELECT id,file_id,source_location,excerpt,content_hash FROM evidence_records WHERE id=? AND case_id=?',(action.evidence_id,case_id)).fetchone()
+  if action.evidence_id.startswith(('business:','metadata:','s8platform:')):pass
+  elif not r:result={'status':'error','reason':'证据不存在或不属于当前案件'}
+  else:
+   from backend.agent.graph import verify_id
+   if not verify_id(case_id,action.evidence_id,{}):result={'status':'error','reason':'原文来源已失效或原件被更改'}
+   else:
+    r=dict(r);r['source_location']=json.loads(r['source_location']);r['excerpt_truncated']=len(r['excerpt'])>1600;r['excerpt']=redact_identifiers(r['excerpt'][:1600]);result={'status':'ok','evidence':r}
  elif action.tool in {'compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities'}:
   got_revision,docs=load_case(case_id)
   if got_revision!=revision:raise InterruptedError('materials_changed')
@@ -41,13 +54,23 @@ def execute(run_id,action:Action):
    elif action.tool=='analyze_quote_pattern':
     if a['role']!='quote' or b['role']!='quote':result={'status':'error','reason':'必须选择报价材料'}
     else:
-     rows_a,wa=quote_rows(a);rows_b,wb=quote_rows(b);r=compare_quotes(rows_a,rows_b,revision);r.warnings.extend(wa+wb);result=r.model_dump()
+     rows_a,wa=quote_rows(a);rows_b,wb=quote_rows(b);counter=quote_counterevidence(case_id);rows_a=apply_quote_counterevidence(rows_a,counter);rows_b=apply_quote_counterevidence(rows_b,counter);r=compare_quotes(rows_a,rows_b,revision);r.warnings.extend(wa+wb);result=r.model_dump()
    elif a['role']!='bid' or b['role']!='bid':result={'status':'error','reason':'必须选择投标材料'}
    else:
     templates=[x for d in docs if d['role']=='tender_template' for x in d['blocks']]
     result=compare_documents(a['blocks'],b['blocks'],templates,revision).model_dump()
   else:
    bids=[d for d in docs if d['role']=='bid'];result=extract_links(bids,revision).model_dump() if bids else {'status':'needs_input','reason':'缺少投标材料'}
+ elif action.tool=='compare_file_metadata':
+  results=[r for r in screen_case(case_id)['results'] if r['tool']=='compare_file_metadata'];result=results[0] if results else {'status':'needs_input','warnings':['缺少可比较文件']}
+ elif action.tool=='inspect_company_mentions':
+  results=[r for r in screen_case(case_id)['results'] if r['tool']=='inspect_company_mentions']
+  result=results[0] if results else {'status':'needs_input','warnings':['未确认主体名称']}
+ elif action.tool in {'screen_bid_handlers','screen_management_members','inspect_mixed_documents'}:
+  results=[r for r in screen_case(case_id)['results'] if r['tool']==action.tool];result=results[0] if results else {'status':'needs_input'}
+ elif action.tool=='screen_participation':
+  from backend.tools.business_screen import business_screen
+  result=business_screen(case_id,revision)
  elif action.tool=='screen_history':
   response=screen_case(case_id);results=[r for r in response['results'] if r['tool']=='screen_history'];result={'status':'ok' if results and all(r['status']=='ok' for r in results) else 'needs_input','results':results}
  else:result={'status':'error','reason':'工具未开放'}

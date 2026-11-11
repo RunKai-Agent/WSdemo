@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 from backend.config import ROOT
 
-SKILLS={'document-origin','pricing-pattern','entity-links','counterevidence-review'}
+SKILLS={'document-origin','pricing-pattern','entity-links','counterevidence-review','participation-review'}
 def load_skill(name):
  if name not in SKILLS:raise ValueError('未知技能')
  path=ROOT/'skills'/name/'SKILL.md'

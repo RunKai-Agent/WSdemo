@@ -62,7 +62,8 @@ def load_screen(s):
  roles={d['role'] for d in docs};active=[]
  if roles & {'bid','tender_template'}:active.append('document-origin')
  if 'quote' in roles:active.append('pricing-pattern')
- if 'bid' in roles:active.append('entity-links')
+ if 'bid' in roles or any(x['tool'] in ('screen_bid_handlers','screen_management_members') for x in summary):active.append('entity-links')
+ if any(x['tool']=='screen_participation' for x in summary):active.append('participation-review')
  active.append('counterevidence-review')
  for name in active:
   item=load_skill(name);skills.append({'name':name,'version':item['version']});store.emit(s['run_id'],'skill_loaded',{'name':name,'version':item['version']})
@@ -77,7 +78,7 @@ def rule_only(s):
  store.emit(s['run_id'],'partial',{'reason':'未配置模型，仅完成确定性初筛'})
  return {}
 
-PLAN_INSTRUCTION='根据案件摘要选择一个下一步动作。返回JSON对象：{"tool":"inspect_evidence|compare_documents|check_template_overlap|analyze_quote_pattern|extract_and_link_entities|screen_history|request_materials|finish","evidence_id":"","file_a":"","file_b":"","reason":"简短理由","missing":"缺失材料"}。文件ID必须来自材料列表，证据ID必须来自摘要。优先调查尚未核验的线索；材料不足可请求补充；完成后选择finish。'
+PLAN_INSTRUCTION='根据案件摘要选择一个下一步动作。返回JSON对象：{"tool":"inspect_evidence|compare_documents|check_template_overlap|analyze_quote_pattern|extract_and_link_entities|screen_history|screen_participation|inspect_company_mentions|compare_file_metadata|screen_bid_handlers|screen_management_members|inspect_mixed_documents|request_materials|finish","evidence_id":"","file_a":"","file_b":"","reason":"简短理由","missing":"缺失材料"}。文件ID必须来自材料列表，证据ID必须来自摘要。优先调查尚未核验的线索；材料不足可请求补充；完成后选择finish。'
 
 def available(s):
  docs=s['documents'];bids=[d for d in docs if d['role']=='bid' and d['bidder_id']];quotes=[d for d in docs if d['role']=='quote' and d['bidder_id']]
@@ -88,6 +89,11 @@ def available(s):
  if quote_pairs:allowed.append('analyze_quote_pattern')
  if bids:allowed.append('extract_and_link_entities')
  if any(d['role']=='history' for d in docs):allowed.append('screen_history')
+ if any(x.get('tool')=='screen_participation' for x in s.get('summary',[])):allowed.append('screen_participation')
+ if any(x.get('tool')=='inspect_company_mentions' for x in s.get('summary',[])):allowed.append('inspect_company_mentions')
+ if any(x.get('tool')=='compare_file_metadata' for x in s.get('summary',[])):allowed.append('compare_file_metadata')
+ for tool in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
+  if any(x.get('tool')==tool for x in s.get('summary',[])):allowed.append(tool)
  return allowed,bid_pairs,quote_pairs
 
 def plan(s):
@@ -95,7 +101,7 @@ def plan(s):
  if r['model_calls']>=6:return {'action':{'tool':'finish','reason':'保留最终总结预算'}}
  allowed,bid_pairs,quote_pairs=available(s)
  ctx={'materials':s['documents'],'screen':s['summary'],'actions':s.get('tool_history',[])[-8:],'last_result':s.get('tool_summary',{}),'allowed_tools':allowed,'bid_pairs':bid_pairs,'quote_pairs':quote_pairs,'skills':[load_skill(x)['content'] for x in s.get('active_skills',[]) if x!='counterevidence-review']}
- instructions=PLAN_INSTRUCTION+' 只能使用allowed_tools；file_a和file_b必须构成相应pairs。报价候选优先选择analyze_quote_pattern，文本候选优先选择check_template_overlap；不得重复检查同一证据。'
+ instructions=PLAN_INSTRUCTION+' 只能使用allowed_tools；file_a和file_b必须构成相应pairs。业务记录初筛有候选时，应先使用screen_participation核验；它不需要上传投标文件。当screen_bid_handlers或screen_management_members已有候选时，优先执行对应工具核对，不需要增加投标文件；平台记录仅作为线索。已有可核查来源且对应工具已运行时，可以结束并在结论列明缺口；无历史数据本身不必等待。报价候选优先选择analyze_quote_pattern，文本候选优先选择check_template_overlap；不得重复检查同一证据。'
  action=None
  for attempt in range(2):
   if store.run_row(s['run_id'])['model_calls']>=6:break
@@ -122,6 +128,12 @@ def plan(s):
    action=Action(tool='finish',reason='无法选择新的有效核查，进入独立反证检查')
    store.emit(s['run_id'],'plan_fallback',{'reason':'重复或无效动作，保留已完成结果'})
   else:raise ValueError('invalid_action')
+ if action.tool in ('request_materials','finish'):
+  completed={h.get('tool') for h in s.get('tool_history',[]) if h.get('status')=='ok'}
+  pending=next((x['tool'] for x in s.get('summary',[]) if x.get('tool') in ('screen_bid_handlers','screen_management_members') and x.get('status')=='ok' and x.get('count') and x['tool'] not in completed),None)
+  if pending:
+   action=Action(tool=pending,reason='已有可核对的单点候选，先核查已提供的来源')
+   store.emit(s['run_id'],'action_adjusted',{'tool':pending,'reason':'已存在可核验的单点候选，先执行对应工具'})
  store.emit(s['run_id'],'decision',{'tool':action.tool,'reason':action.reason,'phase':'investigation'})
  return {'action':action.model_dump()}
 
@@ -162,7 +174,7 @@ def counter_tasks(s):
    tool='check_template_overlap' if name=='compare_documents' else name
    action=Action(tool=tool,file_a=a,file_b=b,reason='核查候选线索及排除条件')
    key=tool+':'+':'.join(sorted((a,b)))
-  elif name in ('extract_and_link_entities','screen_history'):
+  elif name in ('extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
    action=Action(tool=name,reason='核查候选线索及排除条件');key=name
   else:raise ValueError('unsupported_countercheck')
   tasks[key]=action
@@ -217,7 +229,11 @@ def counter_next(s):
 def verify_id(case_id,eid,file_hashes=None):
  with db() as c:
   r=c.execute('SELECT e.*,f.sha,p.blocks_json,p.cells_json FROM evidence_records e JOIN files f ON f.id=e.file_id LEFT JOIN document_parses p ON p.file_id=f.id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
- if not r:return False
+ if not r:
+  from backend.tools.business_screen import read_business_source
+  from backend.tools.file_metadata import read_metadata_source
+  from backend.api.s8_platform import read_s8_platform_source
+  return read_business_source(case_id,eid) is not None or read_metadata_source(case_id,eid) is not None or read_s8_platform_source(case_id,eid) is not None
  if not re.fullmatch(r'[a-f0-9]{12}',r['file_id']):return False
  loc=json.loads(r['source_location']);payload=json.dumps([r['file_id'],loc,r['excerpt']],ensure_ascii=False,sort_keys=True,separators=(',',':')); digest=hashlib.sha256(payload.encode()).hexdigest()
  if digest!=r['content_hash'] or digest[:24]!=eid:return False

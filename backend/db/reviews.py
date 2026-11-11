@@ -14,15 +14,17 @@ def digest(kind,ids):return hashlib.sha256(json.dumps([kind,sorted(ids)],ensure_
 def insert_snapshot(c,result):
  case=result['case_id'];revision=result['material_revision'];current={}
  for group in result['results']:
-  if group['status']!='ok':continue
+  if group['status']!='ok' and not (group['tool'] in ('inspect_mixed_documents','screen_bid_handlers','screen_management_members') and group['status']=='partial'):continue
   for item in group['findings_candidates']:
    ids=[item[k] for k in ('left','right') if isinstance(item.get(k),str)]
    ids += [x for x in item.get('sources',[]) if isinstance(x,str)]
    ids += [x for x in item.get('evidence_ids',[]) if isinstance(x,str)]
-   for row in item.get('items',[]):ids += [row[k] for k in ('a_source','b_source') if row.get(k)]
+   for row in item.get('items',[]):
+    ids += [row[k] for k in ('a_source','b_source') if row.get(k)]
+    ids += [eid for side in ('a_field_sources','b_field_sources') for eid in row.get(side,{}).values()]
    ids=sorted(set(ids))
    if not ids:continue
-   key=digest(group['tool'],ids);current[key]=(group['tool'],ids,item,'candidate')
+   key=digest(group['tool'],ids + ([json.dumps([item.get('roles'),item.get('relation'),item.get('field'),item.get('location'),item.get('subject_type'),item.get('subject_names')],ensure_ascii=False,sort_keys=True)] if group['tool'] in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents') else []));current[key]=(group['tool'],ids,item,'candidate')
  # Mark a previous text candidate explained only when both actual excerpts are covered by template exclusions.
  old=c.execute('''SELECT f.stable_key,f.kind,v.evidence_json,v.detail_json FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY vv.material_revision DESC LIMIT 1) WHERE f.case_id=?''',(case,)).fetchall()
  for prior in old:

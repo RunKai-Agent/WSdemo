@@ -1,0 +1,1 @@
+{"synthetic":true,"version":"s8-v1","cases":[{"id":"holdout_same_name_conflict","type":"team","facts":"同名不同编号","expected":"identifier_conflict"},{"id":"holdout_joint_venture","type":"mix","facts":"联合体成员名称出现","expected":"context_review"},{"id":"holdout_agent_missing_scope","type":"agent","facts":"受托人姓名存在但授权事项缺失","expected":"needs_input"}]}
