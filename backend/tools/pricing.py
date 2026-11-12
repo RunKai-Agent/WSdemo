@@ -77,4 +77,4 @@ def compare_quotes(rows_a, rows_b, revision=0):
         if linear and ls>=threshold and not (rs>=threshold or ds>=threshold):patterns.append('线性关系')
         if linear: linear['share']=ls
         metrics.update(ratio_median=str(rm),ratio_share=rs,difference_median=str(dm),difference_share=ds,repeat_share=reps,linear=linear,linear_unavailable_reason=None if linear else '取值变化不足，无法拟合线性关系')
-    return ToolResult(status='ok',tool='analyze_quote_pattern',version=cfg['version'],material_revision=revision,metrics=metrics,findings_candidates=[{'patterns':patterns,'items':items}] if patterns else [],exclusions=exclusions,coverage=coverage,warnings=['演示阈值不是统计显著性证明；共同定额或公开价需核对来源'])
+    return ToolResult(status='ok',tool='analyze_quote_pattern',version=cfg['version'],material_revision=revision,metrics=metrics,findings_candidates=[{'patterns':patterns,'items':items}] if patterns else [],exclusions=exclusions,coverage=coverage,warnings=['达到演示阈值不能证明报价规律具有统计显著性。共同定额或公开价仍需核对来源。'])

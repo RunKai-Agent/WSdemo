@@ -73,7 +73,7 @@ def screen_people(records,kind,revision=0):
     if len(candidates)+len(exclusions)>=200:truncated=True;break
  status='ok' if any(comparable_scope(a,b) for a,b in combinations(eligible,2)) else ('partial' if candidates else 'needs_input')
  if truncated or (status=='ok' and any(r.get('source_quality')=='ocr_unverified' for r in eligible)):status='partial'
- return ToolResult(status=status,tool=tool,material_revision=revision,findings_candidates=candidates,exclusions=exclusions,evidence_ids=sorted({x for candidate in candidates+exclusions for x in candidate.get('sources',[])}),coverage={'eligible':len(eligible),'input_records':total_records,'record_limit':200,'identifier_fields_unverified':sum(r.get('identifier_fields_verified') is False for r in eligible)},warnings=['单条事实仅供人工复核；无数据不代表无风险']+(['证件类型或发证机关缺少原文支持，编号不能作为已核验一致'] if any(r.get('identifier_fields_verified') is False and r.get('identifier_value') for r in eligible) else [])+(['记录或候选超过演示上限，仅部分核查'] if truncated else []))
+ return ToolResult(status=status,tool=tool,material_revision=revision,findings_candidates=candidates,exclusions=exclusions,evidence_ids=sorted({x for candidate in candidates+exclusions for x in candidate.get('sources',[])}),coverage={'eligible':len(eligible),'input_records':total_records,'record_limit':200,'identifier_fields_unverified':sum(r.get('identifier_fields_verified') is False for r in eligible)},warnings=['单条事实仅供人工复核。缺少数据时，风险仍无法排除。']+(['证件类型或发证机关缺少原文支持，编号不能作为已核验一致'] if any(r.get('identifier_fields_verified') is False and r.get('identifier_value') for r in eligible) else [])+(['记录或候选超过演示上限，仅部分核查'] if truncated else []))
 
 def records_for_case(case_id):
  """Only use current records whose original document is still authentic and assigned."""

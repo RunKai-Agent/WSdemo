@@ -41,7 +41,7 @@ def business_screen(case_id,revision):
  if metrics['withdrawals'].get('count'):
   sources=[event_ref(x) for x in metrics['withdrawals']['event_ids']]+[source_id('coverage',x) for x in metrics['withdrawals']['coverage']]
   candidates.append({'kind':'withdrawals','subject':scope['bidder_id'],'evidence_ids':refs(sources),'detail':metrics['withdrawals']})
- return ToolResult(status='ok' if candidates else 'partial',tool='screen_participation',material_revision=revision,inputs={'scope':scope},metrics=metrics,evidence_ids=ids,findings_candidates=candidates,coverage={'start':start,'end':end},warnings=['历史平台未接入，无法判断共同参投；业务事实不等于串通认定']).model_dump()
+ return ToolResult(status='ok' if candidates else 'partial',tool='screen_participation',material_revision=revision,inputs={'scope':scope},metrics=metrics,evidence_ids=ids,findings_candidates=candidates,coverage={'start':start,'end':end},warnings=['历史平台尚未接入，无法判断是否共同参投。仅凭这些业务记录无法认定串通。']).model_dump()
 
 def source_id(kind,row):
  digest=hashlib.sha256(json.dumps(dict(row),ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()

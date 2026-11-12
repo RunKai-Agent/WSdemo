@@ -1,6 +1,6 @@
 # P6 合成案例演示
 
-所有材料、姓名、电话号码、项目及金额均为合成，仅供功能演示，不代表真实案件。完整预期及独立 holdout 见 `fixtures/demo/p6/GROUND_TRUTH.md`。执行 `./.venv/bin/python scripts/generate_p6_demo.py` 可重建材料。
+本演示使用合成项目和材料，其中的姓名、电话号码和金额也均为合成，仅供功能演示，不代表真实案件。完整预期及独立 holdout 见 `fixtures/demo/p6/GROUND_TRUTH.md`。执行 `./.venv/bin/python scripts/generate_p6_demo.py` 可重建材料。
 
 1. 在工作台新建项目，导入 `fixtures/demo/p6/AB_综合/` 下的招标模板、甲乙投标文件、甲乙报价 CSV 和 `history.csv`；第一轮不要导入补充模板。
 2. 在材料管理标注：模板为“招标模板”；甲乙文本分别为投标文件并绑定甲、乙；甲乙 CSV 分别为报价材料并绑定甲、乙；history.csv 为历史投标 CSV。

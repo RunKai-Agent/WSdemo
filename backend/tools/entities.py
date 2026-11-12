@@ -41,4 +41,4 @@ def extract_links(documents,revision=0):
  for item in links:item['value']=mask(item['kind'],item['value'])
  for item in exclusions:
   if item.get('item'):item['item']['value']=mask(item['item']['kind'],item['item']['value'])
- return ToolResult(status='ok',tool='extract_and_link_entities',material_revision=revision,metrics={'entities':entities,'links':links},findings_candidates=links,exclusions=exclusions,coverage={'documents':len(documents)},warnings=['同名人员没有合并，联系方式一致不等于控制关系；办公地址不代表制作地点；IP与上传日志未接入'])
+ return ToolResult(status='ok',tool='extract_and_link_entities',material_revision=revision,metrics={'entities':entities,'links':links},findings_candidates=links,exclusions=exclusions,coverage={'documents':len(documents)},warnings=['同名人员未合并。联系方式相同不足以判断控制关系，办公地址也不能用于判断文件制作地点。系统尚未接入 IP 和上传日志。'])

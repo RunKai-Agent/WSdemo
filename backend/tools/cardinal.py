@@ -44,4 +44,4 @@ def screen_history(text,revision=0):
   output=json.loads(proc.stdout)
  except (subprocess.SubprocessError,OSError,json.JSONDecodeError):return ToolResult(status='error',tool='screen_history',warnings=['Cardinal 执行失败'])
  candidates=[{'project_id':ocid,'indicators':indicators} for ocid,indicators in output.get('OCID',{}).items() if any(k in indicators for k in ('R024','R028'))]
- return ToolResult(status='partial' if skipped else 'ok',tool='screen_history',material_revision=revision,findings_candidates=candidates,metrics={'engine':'OCDS Cardinal 0.0.9','indicators':['R024','R028'],'r024_threshold':0.05,'output':output,'input_projects':len(releases)},exclusions=skipped,coverage={'projects':len(groups),'processed':len(releases)},warnings=['R024使用演示阈值0.05；历史线索不能作为串通认定'])
+ return ToolResult(status='partial' if skipped else 'ok',tool='screen_history',material_revision=revision,findings_candidates=candidates,metrics={'engine':'OCDS Cardinal 0.0.9','indicators':['R024','R028'],'r024_threshold':0.05,'output':output,'input_projects':len(releases)},exclusions=skipped,coverage={'projects':len(groups),'processed':len(releases)},warnings=['R024 的演示阈值为 0.05。历史投标线索不足以认定串通。'])

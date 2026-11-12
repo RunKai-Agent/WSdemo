@@ -63,7 +63,7 @@ def location(e):
 def sections(s):
  yield ('title',('【合成演示】' if s['synthetic'] else '')+'围串标线索调查报告')
  yield ('p',f"项目：{s['case']['name']} | 材料版本：{s['material_revision']} | 快照时间：{s['created_at']}")
- yield ('p','本报告为线索辅助研判，不构成串通或违法认定；应结合原件和人工调查复核。')
+ yield ('p','本报告供核查线索使用。请结合原件和人工调查复核，报告本身不构成串通或违法认定。')
  yield ('h','一、范围与材料')
  for f in s['files']:yield ('p',f"{f['name']} | {f['role']} | {f['bidder_id'] or '未绑定主体'} | SHA-256 {f['sha']}")
  yield ('h','二、核查范围与材料缺口')
@@ -92,7 +92,7 @@ def sections(s):
  for w in s['screen'].get('warnings',[]):yield ('p','材料缺口：'+str(w))
  for item in s['unresolved']:yield ('p',f"待重新核查的旧线索：{LABELS.get(item['kind'],item['kind'])}，线索编号 {item['id']}，上次材料版本 {item['last_revision']}。")
  yield ('h','三、线索、证据及复核')
- if not s['findings']:yield ('p','当前没有可展示的证据化候选；这不代表不存在风险。')
+ if not s['findings']:yield ('p','目前没有可列出并附上证据的候选线索，仍不能排除风险。')
  for i,v in enumerate(s['findings'],1):
   yield ('sub',f"{i}. {LABELS.get(v['kind'],v['kind'])} | {'模板已解释' if v['status']=='explained' else '待复核候选'}")
   detail=v['detail'];old=detail.get('prior',detail)
@@ -120,7 +120,7 @@ def sections(s):
   else:yield ('p','人工复核：本版本尚未复核。')
  yield ('h','四、快照及局限')
  yield ('p',f"初筛记录：{s['screen_id']}；人工复核序号：{s['review_revision']}；Agent任务：{s['run']['id'] if s['run'] else '未关联'}。")
- yield ('p','证据基于报告生成时的材料版本和原件哈希；模型未参与事实生成。后续材料或复核变化不会改写本报告。')
+ yield ('p','证据对应报告生成时的材料版本和原件哈希。模型未参与事实生成。后续材料或复核变化不会改写本报告。')
 
 def redact_snapshot(value):
  if isinstance(value,dict):return {key:redact_snapshot(item) for key,item in value.items()}

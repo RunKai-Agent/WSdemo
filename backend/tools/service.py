@@ -133,7 +133,7 @@ def cached_result(tool,arguments,revision):
  functions={'compare_documents':compare_documents,'analyze_quote_pattern':compare_quotes,'extract_and_link_entities':extract_links,'screen_history':screen_history}
  from backend.tools.pricing import rule_config
  config=rule_config() if tool=='analyze_quote_pattern' else None
- key=hashlib.sha256(json.dumps(['p7-cache-v3',tool,config,arguments],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+ key=hashlib.sha256(json.dumps(['p7-cache-v4',tool,config,arguments],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
  with db() as c:row=c.execute('SELECT result_json FROM deterministic_cache WHERE cache_key=?',(key,)).fetchone()
  if row:
   result=ToolResult.model_validate(json.loads(row['result_json']));result.material_revision=revision;return result

@@ -45,4 +45,4 @@ def compare_file_metadata(case_id,docs,revision=0):
    if x and y and x['value'].strip() and x['value']==y['value']:
     candidates.append({'field':field,'value':x['value'],'subjects':[a['bidder_id'],b['bidder_id']],'evidence_ids':[metadata_id(a,field),metadata_id(b,field)],'interpretation':'文件声明字段一致，可能来自模板或通用工具，不能认定共同制作'})
  ids=sorted({eid for x in candidates for eid in x['evidence_ids']})
- return ToolResult(status='ok',tool='compare_file_metadata',material_revision=revision,metrics={'files':data},findings_candidates=candidates,evidence_ids=ids,coverage={'files':len(data)},warnings=warnings+['元数据可修改，需人工复核；IP和上传日志未接入'])
+ return ToolResult(status='ok',tool='compare_file_metadata',material_revision=revision,metrics={'files':data},findings_candidates=candidates,evidence_ids=ids,coverage={'files':len(data)},warnings=warnings+['文件元数据可以修改，需人工复核。系统尚未接入 IP 和上传日志。'])
