@@ -14,6 +14,7 @@ class QuoteReviewTests(P2ApiTests):
   super().tearDown()
  def test_confirmation_revision_and_blocking(self):
   cid=self.client.post('/api/cases',json={'name':'合成照片报价'}).json()['id']
+  self.client.put(f'/api/cases/{cid}/lot-scope',json={'mode':'single'})
   image=Image.new('RGB',(1800,650),'white');draw=ImageDraw.Draw(image);font=ImageFont.truetype('third_party/fonts/NotoSansSC-Regular.ttf',42)
   for i in range(1,6):draw.text((30,20+i*100),f'{i:02d} 规格 项 数量1 单价{i*100} 币种CNY 含税',fill='black',font=font)
   data=io.BytesIO();image.save(data,format='PNG');raw=data.getvalue()

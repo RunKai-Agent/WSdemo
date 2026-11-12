@@ -16,3 +16,5 @@ ce6e4fbffd065c073cf90482e1b5ee7991d07e3a2e7b6e100e7665eee23f794d  third_party/ta
 de232e410933733becab9c8fbc708692ae01c71d8a23c68fa5145c5832e4944a  third_party/tabler/datatables.astro
 03efa91df380223c95c536b7eb4d00496e706f2e3dc4392b5f78dd9fdbba34d1  third_party/tabler/invoice.astro
 21e9d21528005d3d87b46e18ccfe287ad966f9a34fc9bf248c5055e9b9ae3a98  third_party/tabler/LICENSE
+
+- 左侧导航图标：Tabler Icons 轮廓图标，MIT。使用 folder-open、files、search、hierarchy-2、report-analytics；SVG 图形依据 Tabler Icons 公开图标代码，许可见 `third_party/tabler-icons/LICENSE`。

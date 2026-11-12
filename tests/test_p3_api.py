@@ -11,10 +11,11 @@ from test_p3_tools import BASE, UNIQUE
 class P3ApiTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);(self.root/'data').mkdir()
-  self.patches=[patch.object(database,'DB_PATH',self.root/'db.sqlite'),patch.object(database,'DATA_DIR',self.root/'data'),patch('backend.api.routes.ROOT',self.root),patch('backend.tools.service.ROOT',self.root),patch('backend.agent.graph.DATA_DIR',self.root/'data')]
+  self.patches=[patch.object(database,'DB_PATH',self.root/'db.sqlite'),patch.object(database,'DATA_DIR',self.root/'data'),patch('backend.api.routes.ROOT',self.root),patch('backend.tools.service.ROOT',self.root),patch('backend.ingestion.lot_scope.ROOT',self.root),patch('backend.agent.graph.DATA_DIR',self.root/'data')]
   for p in self.patches:p.start()
   database.initialize();self.client=TestClient(app)
   self.cid=self.client.post('/api/cases',json={'name':'测试'}).json()['id']
+  self.client.put(f'/api/cases/{self.cid}/lot-scope',json={'mode':'single'})
  def tearDown(self):
   self.client.close()
   for p in self.patches:p.stop()

@@ -32,7 +32,7 @@ def read_metadata_source(case_id,eid):
 def compare_file_metadata(case_id,docs,revision=0):
  data=[];warnings=[]
  for d in docs:
-  if d.get('kind') not in ('.pdf','.xlsx'):warnings.append(d['name']+': 格式未提供此项元数据核查');continue
+  if d.get('kind') not in ('.pdf','.xlsx','.docx'):warnings.append(d['name']+': 格式未提供此项元数据核查');continue
   item=read_metadata(case_id,d['id'])
   if not item:warnings.append(d['name']+': 元数据无法读取或原件校验失败');continue
   data.append(item)

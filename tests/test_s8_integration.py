@@ -24,6 +24,7 @@ class S8Integration(P3ApiTests):
   html=self.client.get('/api/reports/'+report.json()['id']+'/html').text;self.assertNotIn('110101199001011237',html)
   snapshot=self.client.get('/api/reports/'+report.json()['id']+'/snapshot').text;self.assertNotIn('110101199001011237',snapshot)
  def test_explicit_lot_binding_and_extraction(self):
+  self.client.put(f'/api/cases/{self.cid}/lot-scope',json={'mode':'unknown'})
   a=self.add('lot-a.txt','项目经理：张三','bid','甲');b=self.add('lot-b.txt','项目经理：张三','bid','乙')
   self.assertEqual(self.client.post(f'/api/cases/{self.cid}/screen').status_code,200)
   group=next(x for x in self.client.post(f'/api/cases/{self.cid}/screen').json()['results'] if x['tool']=='screen_management_members');self.assertEqual(group['status'],'needs_input')

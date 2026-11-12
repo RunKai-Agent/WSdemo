@@ -23,6 +23,24 @@ def _bbox(rect, width, height):
     left,bottom,right,top=rect
     return [max(0,min(1,left/width)),max(0,min(1,1-top/height)),max(0,min(1,right/width)),max(0,min(1,1-bottom/height))]
 
+def _merge_adjacent_pdf_fragments(blocks):
+    """Join only adjacent text-layer rectangles on the same baseline.
+
+    Existing stored parses are never rewritten; provenance for new blocks uses
+    their combined page bounding box and exact concatenated text.
+    """
+    merged=[]
+    for block in blocks:
+        if merged and block.get('bbox') and merged[-1].get('bbox'):
+            previous=merged[-1];a=previous['bbox'];b=block['bbox']
+            h1=a[3]-a[1];h2=b[3]-b[1];overlap=max(0,min(a[3],b[3])-max(a[1],b[1]))
+            gap=b[0]-a[2]
+            if h1>0 and h2>0 and overlap>=.7*min(h1,h2) and -.002<=gap<=.005 and len(previous['text'])+len(block['text'])<=2000:
+                previous['text']+=block['text'];previous['bbox']=[min(a[0],b[0]),min(a[1],b[1]),max(a[2],b[2]),max(a[3],b[3])]
+                continue
+        merged.append(dict(block))
+    return merged
+
 def parse_pdf(raw:bytes, progress=None) -> dict[str,Any]:
     doc=pdfium.PdfDocument(raw)
     if len(doc)>150: raise ValueError('PDF 超过 150 页')
@@ -40,6 +58,7 @@ def parse_pdf(raw:bytes, progress=None) -> dict[str,Any]:
                     for k in range(textpage.count_rects()):
                         rect=textpage.get_rect(k); value=textpage.get_text_bounded(*rect).strip()
                         if value: page_blocks.append({'page':i+1,'bbox':_bbox(rect,w,h),'text':value,'method':'pdf_text','quality_flags':[]})
+                    page_blocks=_merge_adjacent_pdf_fragments(page_blocks)
                     if not page_blocks:page_blocks.append({'page':i+1,'bbox':None,'text':text,'method':'pdf_text','quality_flags':['no_coordinates']})
                 else:
                     if w<=0 or h<=0 or w*h*4>25000000: raise ValueError('扫描页面尺寸过大，无法安全识别')
@@ -135,9 +154,16 @@ def parse_table(raw:bytes,ext:str) -> dict[str,Any]:
 
 def parse_structured(raw:bytes,ext:str,progress=None)->dict[str,Any]:
     if ext=='.pdf':return parse_pdf(raw,progress)
+    if ext=='.docx':
+        from .docx_parser import parse_docx
+        return parse_docx(raw,progress)
+    if ext=='.doc':
+        from .legacy_doc import convert_legacy_doc
+        from .docx_parser import parse_docx
+        result=parse_docx(convert_legacy_doc(raw),progress);result['quality_flags'].append('legacy_doc_converted');return result
     if ext in ('.jpg','.jpeg','.png'):return parse_image(raw,ext,progress)
     if ext in ('.xlsx','.csv'):return parse_table(raw,ext)
     if ext=='.txt':
         text=raw.decode('utf-8-sig');lines=text.splitlines()
         return {'pages':[{'location':'全文','text':text}],'blocks':[{'line':i,'text':line,'method':'text','quality_flags':[]} for i,line in enumerate(lines,1)],'cells':[],'quality_flags':[]}
-    raise ValueError('仅支持 PDF、XLSX、CSV、TXT、JPG、JPEG、PNG')
+    raise ValueError('仅支持 DOCX、PDF、XLSX、CSV、TXT、JPG、JPEG、PNG')

@@ -43,7 +43,7 @@ def create(case_id):
  rid=uuid.uuid4().hex;thread=uuid.uuid4().hex
  with db() as c:
   c.execute('BEGIN IMMEDIATE')
-  if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise LookupError('项目不存在')
+  if not c.execute('SELECT 1 FROM cases WHERE id=? AND NOT EXISTS (SELECT 1 FROM deleted_cases WHERE case_id=?)',(case_id,case_id)).fetchone():raise LookupError('项目不存在')
   r=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone();revision=r['revision'] if r else 0
   previous=c.execute('SELECT id FROM agent_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
   c.execute('INSERT INTO agent_runs(id,case_id,material_revision,thread_id,status,parent_run_id) VALUES(?,?,?,?,?,?)',(rid,case_id,revision,thread,'queued',previous['id'] if previous else None))

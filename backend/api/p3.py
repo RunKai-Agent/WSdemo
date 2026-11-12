@@ -13,7 +13,14 @@ class MaterialRole(BaseModel):
 
 @router.put('/api/cases/{case_id}/files/{file_id}/role')
 def update_role(case_id:str,file_id:str,body:MaterialRole):
- try:return set_metadata(case_id,file_id,body.role,body.bidder_id,body.quote_basis)
+ try:
+  result=set_metadata(case_id,file_id,body.role,body.bidder_id,body.quote_basis)
+  with db() as c:
+   row=c.execute('SELECT result_json FROM auto_annotations WHERE file_id=? AND case_id=?',(file_id,case_id)).fetchone()
+   if row:
+    data=json.loads(row['result_json']);data['manual_confirmed']=True
+    c.execute('UPDATE auto_annotations SET result_json=? WHERE file_id=?',(json.dumps(data,ensure_ascii=False),file_id))
+  return result
  except ValueError as e:raise HTTPException(422,str(e))
  except LookupError:raise HTTPException(404,'材料不存在')
 
@@ -123,7 +130,12 @@ def list_bid_name_sources(case_id:str,file_id:str):
  except LookupError:raise HTTPException(404,'项目不存在')
  doc=next((x for x in docs if x['id']==file_id and x['role']=='bid' and x['bidder_id']),None)
  if not doc:raise HTTPException(404,'未找到已绑定主体的投标材料')
- return {'sources':[{'id':x['source'],'text':x['text']} for x in doc['blocks']]}
+ import re
+ from backend.ingestion.auto_label import COMPANY
+ pattern=re.compile(COMPANY+r'|(?:统一社会信用代码|社会信用代码)|(?<![0-9A-Za-z])[0-9A-Za-z]{18}(?![0-9A-Za-z])')
+ sources=[{'id':x['source'],'text':x['text'],'location':x.get('location',{})} for x in doc['blocks'] if pattern.search(x['text'])]
+ sources += [{'id':x['source'],'text':str(x['raw']),'location':{'sheet':x.get('sheet'),'address':x.get('address')}} for x in doc['cells'] if pattern.search(str(x.get('raw','')))]
+ return {'sources':sources[:100],'truncated':len(sources)>100} 
 
 
 class ConfirmedBidderIdentifier(BaseModel):

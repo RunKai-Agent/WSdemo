@@ -19,6 +19,15 @@ def extract_file_metadata(raw:bytes,extension:str):
    for label,key in PDF_FIELDS.items():
     value=source.get(key)
     if value is not None and str(value).strip():result['fields'][label]={'value':str(value)[:2000],'location':'PDF Info '+key}
+  elif extension=='.docx':
+   from .docx_parser import safe_zip,xml_read
+   with safe_zip(raw) as archive:
+    if 'docProps/core.xml' in archive.namelist():
+     core=xml_read(archive,'docProps/core.xml')
+     keys={'author':'{http://purl.org/dc/elements/1.1/}creator','last_modified_by':'{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}lastModifiedBy','title':'{http://purl.org/dc/elements/1.1/}title','created':'{http://purl.org/dc/terms/}created','modified':'{http://purl.org/dc/terms/}modified'}
+     for label,key in keys.items():
+      node=core.find(key)
+      if node is not None and node.text and node.text.strip():result['fields'][label]={'value':node.text[:2000],'location':'docProps/core.xml '+label}
   elif extension=='.xlsx':
    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
     if sum(z.file_size for z in archive.infolist())>100*1024*1024:raise ValueError('表格解压后超过100 MB')

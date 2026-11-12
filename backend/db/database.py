@@ -44,11 +44,14 @@ def initialize():
         c.execute('PRAGMA journal_mode=WAL')
         c.executescript('''
         CREATE TABLE IF NOT EXISTS cases(id TEXT PRIMARY KEY,name TEXT,created TEXT);
+        CREATE TABLE IF NOT EXISTS case_display_numbers(sequence INTEGER PRIMARY KEY AUTOINCREMENT,case_id TEXT NOT NULL UNIQUE,FOREIGN KEY(case_id) REFERENCES cases(id));
+        CREATE TABLE IF NOT EXISTS deleted_cases(case_id TEXT PRIMARY KEY,deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(case_id) REFERENCES cases(id));
         CREATE TABLE IF NOT EXISTS business_events(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,source_system TEXT NOT NULL,external_event_id TEXT NOT NULL,bidder_id TEXT NOT NULL,lot_id TEXT NOT NULL,event_type TEXT NOT NULL,occurred_at TEXT NOT NULL,received_at TEXT NOT NULL,supersedes_event_id TEXT UNIQUE,event_json TEXT NOT NULL,UNIQUE(source_system,external_event_id),FOREIGN KEY(case_id) REFERENCES cases(id),FOREIGN KEY(supersedes_event_id) REFERENCES business_events(id));
         CREATE INDEX IF NOT EXISTS business_events_case_time ON business_events(case_id,occurred_at,id);
         CREATE TABLE IF NOT EXISTS business_bidders(case_id TEXT NOT NULL,lot_id TEXT NOT NULL,bidder_id TEXT NOT NULL,source_system TEXT NOT NULL,PRIMARY KEY(case_id,lot_id,bidder_id,source_system),FOREIGN KEY(case_id) REFERENCES cases(id));
         CREATE TABLE IF NOT EXISTS business_coverage(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,lot_id TEXT NOT NULL,bidder_id TEXT NOT NULL,source_system TEXT NOT NULL,kind TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,source_ref TEXT NOT NULL,FOREIGN KEY(case_id) REFERENCES cases(id));
         CREATE TABLE IF NOT EXISTS business_controls(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,lot_id TEXT NOT NULL,amount TEXT NOT NULL,currency TEXT NOT NULL,tax_basis TEXT NOT NULL,price_basis TEXT NOT NULL,source_ref TEXT NOT NULL,FOREIGN KEY(case_id) REFERENCES cases(id));
+        CREATE TABLE IF NOT EXISTS project_lot_scope(case_id TEXT PRIMARY KEY,mode TEXT NOT NULL,lot_id TEXT NOT NULL DEFAULT '',FOREIGN KEY(case_id) REFERENCES cases(id));
         CREATE TABLE IF NOT EXISTS business_scope(case_id TEXT PRIMARY KEY,lot_id TEXT NOT NULL,bidder_id TEXT NOT NULL,other_bidder_id TEXT,start_at TEXT NOT NULL,end_at TEXT NOT NULL,FOREIGN KEY(case_id) REFERENCES cases(id));
         CREATE TABLE IF NOT EXISTS business_event_revisions(case_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,FOREIGN KEY(case_id) REFERENCES cases(id));
 
@@ -71,6 +74,9 @@ def initialize():
         CREATE TABLE IF NOT EXISTS confirmed_bidder_identifiers(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,bidder_id TEXT NOT NULL,identifier TEXT NOT NULL,evidence_id TEXT NOT NULL,revision INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(case_id) REFERENCES cases(id),FOREIGN KEY(evidence_id) REFERENCES evidence_records(id));
         CREATE TABLE IF NOT EXISTS s8_records(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,lot_id TEXT NOT NULL,bidder_id TEXT NOT NULL,source_system TEXT NOT NULL,external_id TEXT NOT NULL,kind TEXT NOT NULL,revision INTEGER NOT NULL,record_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_system,external_id),FOREIGN KEY(case_id) REFERENCES cases(id));
         CREATE INDEX IF NOT EXISTS s8_records_case ON s8_records(case_id,revision);
+        CREATE TABLE IF NOT EXISTS auto_annotations(file_id TEXT PRIMARY KEY,case_id TEXT NOT NULL,result_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(file_id) REFERENCES files(id),FOREIGN KEY(case_id) REFERENCES cases(id));
+        CREATE TABLE IF NOT EXISTS auto_bidder_names(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,bidder_id TEXT NOT NULL,name TEXT NOT NULL,evidence_id TEXT NOT NULL,label_evidence_id TEXT,revision INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(case_id,bidder_id,name,evidence_id),FOREIGN KEY(case_id) REFERENCES cases(id),FOREIGN KEY(evidence_id) REFERENCES evidence_records(id));
+        CREATE TABLE IF NOT EXISTS auto_bidder_identifiers(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,bidder_id TEXT NOT NULL,identifier TEXT NOT NULL,evidence_id TEXT NOT NULL,name_evidence_id TEXT NOT NULL,label_evidence_id TEXT,revision INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(case_id,bidder_id,identifier,evidence_id),FOREIGN KEY(case_id) REFERENCES cases(id),FOREIGN KEY(evidence_id) REFERENCES evidence_records(id));
         CREATE TABLE IF NOT EXISTS s8_document_lots(id INTEGER PRIMARY KEY AUTOINCREMENT,case_id TEXT NOT NULL,file_id TEXT NOT NULL,lot_id TEXT NOT NULL,revision INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(case_id) REFERENCES cases(id),FOREIGN KEY(file_id) REFERENCES files(id));
         CREATE TABLE IF NOT EXISTS s8_platform_records(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,lot_id TEXT NOT NULL,bidder_id TEXT NOT NULL,source_system TEXT NOT NULL,external_record_id TEXT NOT NULL,kind TEXT NOT NULL,supersedes_id TEXT UNIQUE,revision INTEGER NOT NULL,payload TEXT NOT NULL,payload_hash TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_system,external_record_id),FOREIGN KEY(case_id) REFERENCES cases(id),FOREIGN KEY(supersedes_id) REFERENCES s8_platform_records(id));
         CREATE INDEX IF NOT EXISTS s8_platform_case ON s8_platform_records(case_id,revision);
@@ -103,6 +109,10 @@ def initialize():
           INSERT OR IGNORE INTO document_metadata(file_id) VALUES(NEW.id);
         END;
         ''')
+        identifier_columns={row['name'] for row in c.execute('PRAGMA table_info(auto_bidder_identifiers)')}
+        if 'label_evidence_id' not in identifier_columns:c.execute('ALTER TABLE auto_bidder_identifiers ADD COLUMN label_evidence_id TEXT')
+        name_columns={row['name'] for row in c.execute('PRAGMA table_info(auto_bidder_names)')}
+        if 'label_evidence_id' not in name_columns:c.execute('ALTER TABLE auto_bidder_names ADD COLUMN label_evidence_id TEXT')
         platform_columns={row['name'] for row in c.execute('PRAGMA table_info(s8_platform_records)')}
         if 'payload_hash' not in platform_columns:
             c.execute("ALTER TABLE s8_platform_records ADD COLUMN payload_hash TEXT NOT NULL DEFAULT ''")
@@ -120,6 +130,8 @@ def initialize():
         if not previous or previous['fingerprint']!=s8_fingerprint:
             c.execute("UPDATE case_revisions SET revision=revision+1 WHERE case_id IN (SELECT case_id FROM case_findings WHERE kind IN ('screen_bid_handlers','screen_management_members','inspect_mixed_documents') UNION SELECT case_id FROM s8_records UNION SELECT case_id FROM s8_platform_records)")
             c.execute('INSERT INTO s8_rule_state(id,fingerprint) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint',(s8_fingerprint,))
+
+        c.execute('INSERT INTO case_display_numbers(case_id) SELECT id FROM cases WHERE NOT EXISTS (SELECT 1 FROM case_display_numbers n WHERE n.case_id=cases.id) ORDER BY created,id')
 
         if not c.execute('SELECT 1 FROM schema_migrations WHERE version=1').fetchone():
             c.execute("INSERT OR IGNORE INTO document_metadata(file_id) SELECT id FROM files")
