@@ -7,6 +7,7 @@ from backend.db import db
 from .contracts import ToolResult
 from .text_compare import compare_documents
 from .pricing import compare_quotes
+from .quote_diagnostics import party
 from .entities import extract_links
 from .cardinal import screen_history
 from .company_references import inspect_company_mentions
@@ -42,7 +43,7 @@ def _evidence(c,case_id,file_id,location,excerpt):
  c.execute('INSERT OR IGNORE INTO evidence_records(id,case_id,file_id,source_location,excerpt,content_hash) VALUES(?,?,?,?,?,?)',(eid,case_id,file_id,json.dumps(location,ensure_ascii=False),excerpt,digest))
  return eid
 
-def load_case(case_id):
+def _load_case(case_id, file_ids=None):
  with db() as c:
   case=c.execute('SELECT id FROM cases WHERE id=?',(case_id,)).fetchone()
   if not case:raise LookupError('项目不存在')
@@ -52,9 +53,12 @@ def load_case(case_id):
   scope=project_scope(c,case_id)
   docs=[]
   for r in rows:
+   if file_ids is not None and r['id'] not in file_ids:continue
+   from backend.s9.control import check
+   check()
    d=dict(r);d['case_id']=case_id;lot=c.execute('SELECT lot_id FROM s8_document_lots WHERE case_id=? AND file_id=? ORDER BY id DESC LIMIT 1',(case_id,r['id'])).fetchone();d['lot_id']=lot['lot_id'] if lot else (scope['lot_id'] if scope['mode']=='single' and r['role'] in ('bid','quote') else '');d['blocks']=[];d['cells']=[];d['quality_flags']=json.loads(r['quality_json']) if r['quality_json'] else []
-   qb=c.execute('SELECT basis FROM quote_basis_history WHERE file_id=? ORDER BY id DESC LIMIT 1',(r['id'],)).fetchone()
-   d['quote_basis']=qb['basis'] if qb else ''
+   qb=c.execute('SELECT basis,revision FROM quote_basis_history WHERE file_id=? ORDER BY id DESC LIMIT 1',(r['id'],)).fetchone()
+   d['quote_basis']=qb['basis'] if qb else '';d['quote_basis_revision']=qb['revision'] if qb else None
    d['quote_reviews']=[dict(q) for q in c.execute('SELECT row_id,revision,status,payload_json FROM ocr_quote_reviews WHERE case_id=? AND file_id=? AND revision<=? AND revision=(SELECT MAX(q2.revision) FROM ocr_quote_reviews q2 WHERE q2.case_id=? AND q2.file_id=? AND q2.row_id=ocr_quote_reviews.row_id AND q2.revision<=?)',(case_id,r['id'],revision,case_id,r['id'],revision))]
    if r['blocks_json'] is not None and r['role'] in ('tender_template','bid','quote','history'):
     block_values=json.loads(r['blocks_json']);cell_values=json.loads(r['cells_json'])
@@ -64,14 +68,23 @@ def load_case(case_id):
     for b in block_values:
      loc={'page':b.get('page'),'bbox':b.get('bbox'),'line':b.get('line'),'method':b.get('method'),'quality_flags':b.get('quality_flags',[])}
      eid=_evidence(c,case_id,r['id'],loc,b.get('text',''))
-     d['blocks'].append({'text':b.get('text',''),'source':eid,'location':loc})
+     d['blocks'].append({'text':b.get('text',''),'source':eid,'location':loc,'file_id':r['id'],'layout':{key:b[key] for key in ('flow_section','sheet','row','column','table_id','table_row','table_column','role','exclude_from_comparison') if key in b}})
     for cell in cell_values:
      loc={'sheet':cell['sheet'],'row':cell['row'],'column':cell['column'],'address':cell['address'],'quality_flags':cell.get('quality_flags',[])}
      cell['source']=_evidence(c,case_id,r['id'],loc,str(cell.get('raw','')));d['cells'].append(cell)
    d.pop('blocks_json',None);d.pop('cells_json',None);docs.append(d)
+   c.commit();check()
  return revision,docs
 
+def load_case(case_id,file_ids=None):
+ from .text_session import memo,active
+ if not active():return _load_case(case_id,file_ids)
+ revision,docs=memo('documents',case_id,lambda value:sum(len(b.get('text','')) for d in value[1] for b in d['blocks']),lambda:_load_case(case_id))
+ return revision,[d for d in docs if file_ids is None or d['id'] in file_ids]
+
 def quote_rows(doc):
+ from .quote_diagnostics import party
+ file=party(doc)
  if doc.get('kind') in ('.pdf','.png','.jpg','.jpeg'):
   from backend.agent.graph import verify_id
   result=[];warnings=[];hashes={}
@@ -81,13 +94,14 @@ def quote_rows(doc):
    required={'code','spec','unit','quantity','amount','currency','tax_basis','price_basis'}
    if set(fields)!=required or any(not v.get('value','').strip() or not verify_id(doc['case_id'],v.get('evidence_id',''),hashes) for v in fields.values()):warnings.append('报价确认来源无效或字段不完整');continue
    value={k:v['value'] for k,v in fields.items()};value['source']=fields['amount']['evidence_id'];value['field_sources']={k:v['evidence_id'] for k,v in fields.items()};value['review_revision']=review['revision'];value['ocr_unverified']=False
+   value.update(file=file,row_id=review['row_id'],basis_origin='manual_visual_review',basis_annotation_revision=review['revision'])
    result.append(value)
   if not result:warnings.append('图片或扫描件报价未确认，不能计算')
   return result,warnings
  sheets={}
  for cell in doc['cells']:sheets.setdefault(cell['sheet'],{}).setdefault(cell['row'],{})[cell['column']]=cell
  result=[];warnings=[]
- names={'清单编码':'code','规格':'spec','单位':'unit','报价':'legacy_amount','单价':'unit_price','合价':'line_total','报价口径':'price_basis','数量':'quantity','币种':'currency','税口径':'tax_basis','类别':'category'}
+ names={'清单编码':'code','名称':'name','项目名称':'name','清单名称':'name','规格':'spec','单位':'unit','报价':'legacy_amount','单价':'unit_price','合价':'line_total','报价口径':'price_basis','数量':'quantity','币种':'currency','税口径':'tax_basis','类别':'category'}
  for sheet,rows in sheets.items():
   headers={};bad=False
   for col,cell in rows.get(1,{}).items():
@@ -96,16 +110,22 @@ def quote_rows(doc):
    if key:headers[key]=col
   required={'code','spec','unit','currency','tax_basis'}
   prices=[key for key in ('unit_price','line_total','legacy_amount') if key in headers]
-  if bad or not required.issubset(headers) or len(prices)!=1:warnings.append(f'{sheet}: 标题缺失、重复或报价列不明确，未比较');continue
+  if bad or len(prices)!=1:warnings.append(f'{sheet}: 标题缺失、重复或报价列不明确，未比较');continue
   price=prices[0]
   for num,row in sorted(rows.items()):
    if num==1:continue
-   value={key:row.get(col,{}).get('value') or '' for key,col in headers.items()}
+   value={key:row.get(col,{}).get('value') if row.get(col,{}).get('value') is not None else '' for key,col in headers.items()}
    value['amount']=value.pop(price)
    basis={'unit_price':'unit_price','line_total':'line_total'}.get(price)
-   if price=='legacy_amount':basis={'单价':'unit_price','合价':'line_total','unit_price':'unit_price','line_total':'line_total'}.get(value.get('price_basis','')) or doc.get('quote_basis','')
-   value['price_basis']=basis or ''
+   declared=str(value.get('price_basis') or '').strip()
+   explicit={'单价':'unit_price','合价':'line_total'}.get(declared,declared)
+   header_basis=basis
+   if declared:basis=explicit
+   elif price=='legacy_amount':basis=doc.get('quote_basis','')
+   value.update(price_basis=basis or '',basis_origin='row_declaration' if declared else 'column_header' if header_basis else 'file_annotation' if basis else 'unknown',basis_annotation_revision=doc.get('quote_basis_revision') if not declared and not header_basis else None,basis_header_conflict=bool(header_basis and declared and explicit!=header_basis))
    value['source']=row.get(headers[price],{}).get('source','')
+   value.update(file=file,row_id=f'{sheet}:{num}',location={'sheet':sheet,'row':num},field_sources={key:row.get(col,{}).get('source','') for key,col in headers.items()},missing_fields=[key for key in required if key not in headers])
+   value['field_sources']['amount']=value['field_sources'].pop(price,'')
    flags=row.get(headers[price],{}).get('quality_flags',[])
    value['formula_unverified']='formula_requires_verification' in flags
    value['ocr_unverified']=bool(set(flags)&{'verify_ocr','ocr_requires_review'})
@@ -128,16 +148,17 @@ def apply_quote_counterevidence(rows, counter):
   result.append(item)
  return result
 
-def cached_result(tool,arguments,revision):
+def cached_result(tool,arguments,revision,context=None):
  # Dependency inputs include all sources, their roles and the algorithm version.
  functions={'compare_documents':compare_documents,'analyze_quote_pattern':compare_quotes,'extract_and_link_entities':extract_links,'screen_history':screen_history}
  from backend.tools.pricing import rule_config
  config=rule_config() if tool=='analyze_quote_pattern' else None
- key=hashlib.sha256(json.dumps(['p7-cache-v3',tool,config,arguments],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+ key=hashlib.sha256(json.dumps(['p7-cache-v10-s9-exact-catalogs',tool,config,arguments,context],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
  with db() as c:row=c.execute('SELECT result_json FROM deterministic_cache WHERE cache_key=?',(key,)).fetchone()
  if row:
   result=ToolResult.model_validate(json.loads(row['result_json']));result.material_revision=revision;return result
- result=functions[tool](*arguments,revision)
+ result=functions[tool](*arguments,revision,**({'parties':context} if tool=='analyze_quote_pattern' else {}))
+ result.material_revision=revision
  data=json.dumps(result.model_dump(),ensure_ascii=False)
  if len(data.encode())<=1000000:
   with db() as c:
@@ -171,7 +192,7 @@ def confirmed_company_identifiers(case_id):
    result.setdefault(row['bidder_id'],[]).append({'identifier':row['identifier'],'evidence_id':row['evidence_id'],'origin':'automatic'})
  return result
 
-def screen_case(case_id):
+def assemble_screen(case_id, text_results=None):
  revision,docs=load_case(case_id);results=[];warnings=[]
  for doc in docs:
   if 'mixed_pdf_image_unchecked' in doc['quality_flags']:warnings.append(doc['name']+': 混合PDF的图片部分未识别，覆盖不完整')
@@ -184,15 +205,15 @@ def screen_case(case_id):
  if unassigned:warnings.append('以下材料角色未确认：'+', '.join(unassigned))
  templates=[b for d in docs if d['role']=='tender_template' for b in d['blocks']]
  bids=[d for d in docs if d['role']=='bid' and d['bidder_id']]
- if len(bids)>6:
-  results.append(ToolResult(status='partial',tool='compare_documents',material_revision=revision,warnings=['投标材料超过6份的演示上限，未执行全文比较']).model_dump())
-  bids=[]
- if len(bids)<2:results.append(ToolResult(status='needs_input',tool='compare_documents',material_revision=revision,warnings=['至少需要两份绑定投标人的投标文件']).model_dump())
- for a,b in combinations(bids,2):
-  if a['bidder_id']==b['bidder_id']:continue
-  if not a['lot_id'] or not b['lot_id'] or a['lot_id']!=b['lot_id']:
-   results.append(ToolResult(status='needs_input',tool='compare_documents',inputs={'a':a['id'],'b':b['id']},warnings=['材料标段未确认或不一致，未进行跨材料比较']).model_dump());continue
-  r=cached_result('compare_documents',[a['blocks'],b['blocks'],templates],revision);r.inputs={'a':a['id'],'b':b['id']};r.evidence_ids=sorted({m[k] for m in r.findings_candidates for k in ('left','right')} | {e[k] for e in r.exclusions for k in ('document','template')});results.append(r.model_dump())
+ if text_results is not None:
+  results.extend(text_results)
+ else:
+  if len(bids)<2:results.append(ToolResult(status='needs_input',tool='compare_documents',material_revision=revision,warnings=['至少需要两份绑定投标人的投标文件']).model_dump())
+  for a,b in combinations(bids,2):
+   if a['bidder_id']==b['bidder_id']:continue
+   if not a['lot_id'] or not b['lot_id'] or a['lot_id']!=b['lot_id']:
+    results.append(ToolResult(status='needs_input',tool='compare_documents',inputs={'a':a['id'],'b':b['id']},material_revision=revision,warnings=['材料标段未确认或不一致，未进行跨材料比较']).model_dump());continue
+   r=cached_result('compare_documents',[a['blocks'],b['blocks'],templates],revision);r.inputs={'a':a['id'],'b':b['id']};results.append(r.model_dump())
  quotes=[d for d in docs if d['role']=='quote' and d['bidder_id']]
  if len(quotes)>6:
   results.append(ToolResult(status='partial',tool='analyze_quote_pattern',material_revision=revision,warnings=['报价材料超过6份的演示上限，未执行报价比较']).model_dump())
@@ -202,7 +223,7 @@ def screen_case(case_id):
   if a['bidder_id']==b['bidder_id']:continue
   if not a['lot_id'] or not b['lot_id'] or a['lot_id']!=b['lot_id']:
    results.append(ToolResult(status='needs_input',tool='analyze_quote_pattern',inputs={'a':a['id'],'b':b['id']},warnings=['报价材料标段未确认或不一致，未进行报价比较']).model_dump());continue
-  ra,wa=quote_rows(a);rb,wb=quote_rows(b);counter=quote_counterevidence(case_id);ra=apply_quote_counterevidence(ra,counter);rb=apply_quote_counterevidence(rb,counter);r=cached_result('analyze_quote_pattern',[ra,rb],revision);r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);r.evidence_ids=sorted({v[k] for v in r.metrics.get('items',[]) for k in ('a_source','b_source')} | {eid for v in r.metrics.get('items',[]) for side in ('a_field_sources','b_field_sources') for eid in v.get(side,{}).values()} | {v['evidence_id'] for v in r.exclusions if v.get('evidence_id')});results.append(r.model_dump())
+  ra,wa=quote_rows(a);rb,wb=quote_rows(b);counter=quote_counterevidence(case_id);ra=apply_quote_counterevidence(ra,counter);rb=apply_quote_counterevidence(rb,counter);r=cached_result('analyze_quote_pattern',[ra,rb],revision,context={'a':party(a),'b':party(b)});r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);results.append(r.model_dump())
  if any(d.get('kind') in ('.pdf','.xlsx','.docx') for d in bids):results.append(compare_file_metadata(case_id,bids,revision).model_dump())
  if bids:
   names=confirmed_company_names(case_id)
@@ -257,5 +278,12 @@ def screen_case(case_id):
    labels[block['source']]=d['name']+' · '+suffix
   for cell in d['cells']:labels[cell['source']]=d['name']+' · '+cell['sheet']+'!'+cell['address']
  for result in results:
+  result['material_revision']=revision
   result['evidence_summaries']=[{'id':eid,'label':labels.get(eid,'业务记录' if eid.startswith('business:') else '来源')} for eid in result.get('evidence_ids',[])[:20]]
  return {'case_id':case_id,'material_revision':revision,'results':results,'warnings':warnings,'notice':'结果是待人工核查线索，不构成串通认定'}
+
+
+def screen_case(case_id):
+ """Compatibility entry point shared by Agent and synchronous clients."""
+ from backend.s9.jobs import run_sync
+ return run_sync(case_id)

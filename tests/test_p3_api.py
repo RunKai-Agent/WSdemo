@@ -38,7 +38,7 @@ class P3ApiTests(unittest.TestCase):
   b=header+''.join(f'{i},规格,项,{i*102},CNY,含税,普通\n' for i in range(1,7))
   self.add('报价甲.csv',a,'quote','甲');self.add('报价乙.csv',b,'quote','乙')
   results=self.client.post(f'/api/cases/{self.cid}/screen').json()['results'];q=next(x for x in results if x['tool']=='analyze_quote_pattern')
-  self.assertEqual(q['status'],'ok');self.assertEqual(q['metrics']['valid_count'],6);self.assertIn('固定比例',q['findings_candidates'][0]['patterns']);self.assertEqual(len(q['evidence_ids']),12)
+  self.assertEqual(q['status'],'ok');self.assertEqual(q['metrics']['valid_count'],6);self.assertIn('固定比例',q['findings_candidates'][0]['patterns']);self.assertEqual(set(q['evidence_ids']),{eid for item in q['metrics']['items'] for side in ('a_field_sources','b_field_sources') for eid in item[side].values()})
   e=self.client.get(f"/api/cases/{self.cid}/evidence/{q['evidence_ids'][0]}").json();self.assertIn('row',e['source_location'])
  def test_frozen_synthetic_demo_end_to_end(self):
   root=Path('fixtures/demo/p3')

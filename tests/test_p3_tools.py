@@ -17,7 +17,8 @@ class TextTests(unittest.TestCase):
  def test_non_template_remains_and_offsets(self):
   x=block(BASE+'\n'+UNIQUE,'a:1');y=block(BASE+'\n'+UNIQUE,'b:2');r=compare_documents([x],[y],[block(BASE,'t:1')]);self.assertTrue(r.findings_candidates);m=r.findings_candidates[0];self.assertEqual(x['text'][slice(*m['left_span'])],m['text']);self.assertGreater(m['novel_characters'],30)
  def test_missing_template_needs_input(self):self.assertEqual(compare_documents([block(BASE,'a')],[block(BASE,'b')]).status,'needs_input')
- def test_over_limit_is_partial(self):self.assertEqual(compare_documents([block('中'*20001,'a')],[block(BASE,'b')],[block(BASE,'t')]).status,'partial')
+ def test_long_block_is_computed(self):
+  result=compare_documents([block('中'*20001,'a')],[block(BASE,'b')],[block(BASE,'t')]);self.assertEqual(result.status,'ok');self.assertTrue(result.coverage['complete']);self.assertFalse(result.findings_candidates)
 
 class PriceTests(unittest.TestCase):
  def test_fixed_ratio_and_exclusions(self):

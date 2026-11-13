@@ -122,6 +122,8 @@ def initialize():
         from backend.tools.participation import THRESHOLD
         fingerprint=hashlib.sha256(json.dumps({'quote':rule_config(),'high_quote_threshold':str(THRESHOLD)},sort_keys=True,separators=(',',':')).encode()).hexdigest()
         c.execute('INSERT OR IGNORE INTO quote_rule_state VALUES(1,?)',(fingerprint,))
+        from backend.s9.checkpoints import install as install_s9
+        install_s9(c)
         from backend.db.reviews import install
         install(c)
         s8_paths=[Path(__file__).resolve().parent/'reviews.py',Path(__file__).resolve().parent.parent/'tools'/'s8_identity.py',Path(__file__).resolve().parent.parent/'tools'/'s8_mixed.py']

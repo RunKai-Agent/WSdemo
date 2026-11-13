@@ -13,3 +13,5 @@ class ToolResult(BaseModel):
  exclusions: list[dict[str,Any]]=Field(default_factory=list)
  coverage: dict[str,Any]=Field(default_factory=dict)
  warnings: list[str]=Field(default_factory=list)
+
+ contract: dict[str,Any]=Field(default_factory=dict)

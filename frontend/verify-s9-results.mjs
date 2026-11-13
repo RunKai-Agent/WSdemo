@@ -1,0 +1,23 @@
+import {chromium,request} from 'playwright-core';import {spawn} from 'node:child_process';import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';import {join,resolve,dirname} from 'node:path';import {fileURLToPath} from 'node:url';
+const project=resolve(dirname(fileURLToPath(import.meta.url)),'..'),root=mkdtempSync(join(project,'work/s9-4/browser-')),base='http://127.0.0.1:18768',sleep=ms=>new Promise(r=>setTimeout(r,ms)),output=join(project,'artifacts/s9-4');mkdirSync(output,{recursive:true});let browser,api,page;
+const server=spawn(join(project,'.venv/bin/python'),['-m','scripts.s9_test_server'],{cwd:project,env:{...process.env,S9_TEST_ROOT:root,OMP_NUM_THREADS:'1',OPENBLAS_NUM_THREADS:'1'},stdio:'ignore'});
+try{
+ for(let i=0;i<150;i++){try{if((await fetch(base+'/api/health')).ok)break}catch{}if(i===149)throw Error('server');await sleep(100)}
+ api=await request.newContext({baseURL:base});const cid=(await(await api.post('/api/cases',{data:{name:'S9 内容与来源契约'}})).json()).id;await api.put(`/api/cases/${cid}/lot-scope`,{data:{mode:'single'}});
+ for(let i=0;i<4;i++){
+  const name=i?'企业'+i+'.txt':'招标模板.txt';await api.post(`/api/cases/${cid}/files`,{multipart:{files:{name,mimeType:'text/plain',buffer:Buffer.from(i?'甲'.repeat(60):'独立无关的招标模板')}}});
+  const file=(await(await api.get(`/api/cases/${cid}`)).json()).files.find(f=>f.name===name);await api.put(`/api/cases/${cid}/files/${file.id}/role`,{data:{role:i?'bid':'tender_template',bidder_id:i?'企业'+i:''}});
+ }
+ const response=await api.post(`/api/cases/${cid}/screen`);if(!response.ok())throw Error(await response.text());const result=await response.json();if(result.contract_version!=='s9-result-v4')throw Error('contract');
+ browser=await chromium.launch({headless:true,executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(base);await page.getByRole('row').filter({hasText:'S9 内容与来源契约'}).getByRole('button',{name:'打开项目'}).click();await page.locator('#reader-title').waitFor();await page.getByRole('button',{name:'调查工作台',exact:true}).click();
+ await page.getByRole('button',{name:'浏览重复内容与全部位置'}).click();await page.locator('.content-dialog [data-content-next]:not([disabled])').waitFor();await page.locator('.content-dialog [data-content-next]').click();await page.getByText('第 2 页',{exact:false}).waitFor();
+ const card=page.locator('.content-dialog .card').filter({hasText:'30 字符'}).first();await card.getByRole('button',{name:'查看全部出现位置'}).click();await page.locator('[data-occurrence-next]:not([disabled])').waitFor();await page.screenshot({path:join(output,'positions.png')});
+ await page.locator('[data-content-evidence]').first().click();await page.getByRole('heading',{name:'证据来源'}).waitFor();await page.locator('#evidence-close').click();
+ await page.locator('[data-occurrence-next]').click();await page.getByText('第 2 页',{exact:false}).waitFor();const form=page.locator('[data-content-review]');await form.locator('[name=note]').fill('分页核查：保留原始位置，需继续调查');await form.getByRole('button',{name:'保存复核'}).click();await page.getByText('复核已保存',{exact:true}).waitFor();
+ await page.locator('[data-content-close]').click();await page.reload();await page.getByRole('row').filter({hasText:'S9 内容与来源契约'}).getByRole('button',{name:'打开项目'}).click();await page.locator('#reader-title').waitFor();await page.getByRole('button',{name:'调查工作台',exact:true}).click();
+ const findings=(await(await api.get(`/api/cases/${cid}/findings`)).json()).findings;if(!findings.some(f=>f.reviews.some(r=>r.note.includes('分页核查'))))throw Error('review missing');
+ const report=await api.post(`/api/cases/${cid}/reports`,{data:{synthetic:true}});if(!report.ok())throw Error(await report.text());const html=await(await api.get(`/api/reports/${(await report.json()).id}/html`)).text();if(!html.includes('分页核查')||!html.includes('s9-result-v4')||html.includes('__whole_project__'))throw Error('report contract mismatch');
+ if(errors.length)throw Error(errors.join(';'));writeFileSync(join(output,'browser.json'),JSON.stringify({result:'passed',groupPagination:true,positionPagination:true,sourceNavigation:true,contentReview:true,reloadReview:true,htmlReportSameContract:true,errors},null,2));console.log('S9-4 content pagination, source, review and report passed');
+}catch(error){if(page){await page.screenshot({path:join(output,'failure.png')});writeFileSync(join(output,'failure.html'),await page.content())}throw error}
+finally{if(browser)await browser.close();if(api)await api.dispose();if(server.exitCode===null){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}rmSync(root,{recursive:true,force:true})}

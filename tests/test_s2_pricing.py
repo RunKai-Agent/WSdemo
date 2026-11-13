@@ -22,7 +22,7 @@ class PriceRulesTests(unittest.TestCase):
   a=rows([10,20,30,40,50]);b=rows([17,27,72,31,140]);self.assertFalse(compare_quotes(a,b).findings_candidates)
   b=rows([20,40,60,80,100]);before=compare_quotes(a,b);b[0]['amount']='1';b[1]['amount']='3';self.assertNotEqual(before.metrics['ratio_share'],compare_quotes(a,b).metrics['ratio_share'])
  def test_duplicate_and_unified(self):
-  a=rows([1,2,3,4,5,6,7]);b=rows([1,2,3,4,5,6,7]);a.append(dict(a[0]));a[1]['category']='统一价';r=compare_quotes(a,b);self.assertEqual(r.metrics['valid_count'],5);self.assertEqual(len(r.exclusions),3)
+  a=rows([1,2,3,4,5,6,7]);b=rows([1,2,3,4,5,6,7]);a.append(dict(a[0]));a[1]['category']='统一价';r=compare_quotes(a,b);self.assertEqual(r.metrics['valid_count'],5);self.assertEqual(len(r.exclusions),2);self.assertEqual(r.metrics['matched_count'],7);self.assertEqual(r.metrics['excluded_rows_by_side'],{'a':3,'b':2})
 
 class PriceMappingTests(unittest.TestCase):
  def test_explicit_legacy_mapping_and_evidence(self):

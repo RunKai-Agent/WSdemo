@@ -39,6 +39,7 @@ def cases():
 def delete_case(case_id:str):
  with db() as c:
   c.execute('BEGIN IMMEDIATE')
+  if c.execute("SELECT 1 FROM s9_jobs WHERE case_id=? AND status IN ('queued','running','paused')",(case_id,)).fetchone():raise HTTPException(409,'项目有活动初筛任务，请先取消')
   if not c.execute('SELECT 1 FROM cases WHERE id=? AND NOT EXISTS (SELECT 1 FROM deleted_cases WHERE case_id=?)',(case_id,case_id)).fetchone():raise HTTPException(404,'项目不存在')
   if c.execute("SELECT 1 FROM agent_runs WHERE case_id=? AND status IN ('queued','running','waiting_input','recoverable')",(case_id,)).fetchone():raise HTTPException(409,'项目有未结束的调查，请先取消调查')
   if c.execute("SELECT 1 FROM parse_jobs WHERE case_id=? AND status IN ('queued','running')",(case_id,)).fetchone():raise HTTPException(409,'项目材料正在导入，请等待处理完成')
@@ -150,7 +151,7 @@ async def upload(case_id:str,files:list[UploadFile]=File(...)):
    try:
     with db() as c:
      c.execute('INSERT INTO files VALUES(?,?,?,?,?,?)',(fid,case_id,f.filename,sha,json.dumps(pages,ensure_ascii=False),ext))
-     c.execute('INSERT INTO document_parses VALUES(?,?,?,?,?)',(fid,'p2-structured-1',json.dumps(parsed['blocks'],ensure_ascii=False),json.dumps(parsed['cells'],ensure_ascii=False),json.dumps(parsed['quality_flags'],ensure_ascii=False)))
+     c.execute('INSERT INTO document_parses VALUES(?,?,?,?,?)',(fid,'p2-structured-2-sourceboundaries',json.dumps(parsed['blocks'],ensure_ascii=False),json.dumps(parsed['cells'],ensure_ascii=False),json.dumps(parsed['quality_flags'],ensure_ascii=False)))
      c.execute("UPDATE parse_jobs SET status='completed' WHERE id=?",(job_id,))
    except Exception:
     path.unlink(missing_ok=True);raise
@@ -179,7 +180,7 @@ async def reparse_file(fid:str):
  try:
   async with parse_semaphore:parsed=await asyncio.to_thread(parse_structured,raw,row['kind'])
   with db() as c:
-   c.execute('INSERT INTO document_parses VALUES(?,?,?,?,?)',(fid,'p2-structured-1',json.dumps(parsed['blocks'],ensure_ascii=False),json.dumps(parsed['cells'],ensure_ascii=False),json.dumps(parsed['quality_flags'],ensure_ascii=False)))
+   c.execute('INSERT INTO document_parses VALUES(?,?,?,?,?)',(fid,'p2-structured-2-sourceboundaries',json.dumps(parsed['blocks'],ensure_ascii=False),json.dumps(parsed['cells'],ensure_ascii=False),json.dumps(parsed['quality_flags'],ensure_ascii=False)))
    c.execute('UPDATE files SET content=? WHERE id=?',(json.dumps(parsed['pages'],ensure_ascii=False),fid))
    c.execute('UPDATE case_revisions SET revision=revision+1 WHERE case_id=?',(row['case_id'],))
   from backend.ingestion.auto_label import apply_labels,record_failure

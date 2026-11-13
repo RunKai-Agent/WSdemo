@@ -11,6 +11,7 @@ class Review(BaseModel):
 
 def version(row,c):
  out=dict(row);out['evidence_ids']=json.loads(out.pop('evidence_json'));out['detail']=json.loads(out.pop('detail_json'))
+ out['contract_version']=out['detail'].get('contract_version','legacy')
  out['reviews']=[dict(x) for x in c.execute('SELECT id,decision,note,created_at FROM finding_reviews WHERE version_id=? ORDER BY rowid',(out['id'],))]
  return out
 @router.get('/api/cases/{case_id}/findings')
@@ -19,10 +20,14 @@ def case_findings(case_id:str,status:str='',subject:str=''):
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
   if not rev:raise HTTPException(404,'项目不存在')
   rows=c.execute('''SELECT f.id AS finding_id,f.kind,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY vv.material_revision DESC LIMIT 1) WHERE f.case_id=? ORDER BY v.created_at DESC,f.id''',(case_id,)).fetchall()
+  recent=c.execute('SELECT result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
+  current_contract=json.loads(recent[0]).get('contract_version') if recent else None
   out=[];file_hashes={}
   for row in rows:
    item=version(row,c);item['stale']=item['material_revision']!=rev['revision']
-   if item['kind'] in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
+   item['schema_outdated']=item['kind']=='compare_documents' and current_contract=='s9-result-v4' and item['contract_version']!='s9-result-v4'
+   item['stale']=item['stale'] or item['schema_outdated']
+   if item['kind'] in ('compare_documents','screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
     from backend.agent.graph import verify_id
     item['invalid_source']=any(not verify_id(case_id,eid,file_hashes) for eid in item['evidence_ids']);item['stale']=item['stale'] or item['invalid_source']
    if status and item['status']!=status:continue
@@ -46,7 +51,9 @@ def review(version_id:str,body:Review):
   latest=c.execute('SELECT id FROM case_finding_versions WHERE finding_id=? ORDER BY material_revision DESC LIMIT 1',(row['finding_id'],)).fetchone()
   if row['material_revision']!=row['revision'] or latest['id']!=version_id:raise HTTPException(409,'材料或线索版本已变化，请重新初筛并复核')
   kind=c.execute('SELECT kind FROM case_findings WHERE id=?',(row['finding_id'],)).fetchone()
-  if kind and kind['kind'] in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
+  recent=c.execute('SELECT result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(row['case_id'],)).fetchone()
+  if kind and kind['kind']=='compare_documents' and recent and json.loads(recent[0]).get('contract_version')=='s9-result-v4' and json.loads(row['detail_json']).get('contract_version')!='s9-result-v4':raise HTTPException(409,'该线索属于历史契约，请复核当前内容组')
+  if kind and kind['kind'] in ('compare_documents','screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
    from backend.agent.graph import verify_id
    if any(not verify_id(row['case_id'],eid,{}) for eid in json.loads(row['evidence_json'])):raise HTTPException(409,'来源无效，请重新核对原件')
   rid=uuid.uuid4().hex;c.execute('INSERT INTO finding_reviews(id,version_id,decision,note) VALUES(?,?,?,?)',(rid,version_id,body.decision,body.note.strip()))

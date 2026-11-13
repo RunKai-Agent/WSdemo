@@ -2,6 +2,7 @@ import json, uuid
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from backend.db import db
+from backend.s9.payloads import loads_snapshot
 from backend.db.reviews import insert_snapshot
 from backend.tools.service import screen_case,set_metadata
 
@@ -28,21 +29,19 @@ def update_role(case_id:str,file_id:str,body:MaterialRole):
 def run_screen(case_id:str):
  try: result=screen_case(case_id)
  except LookupError:raise HTTPException(404,'项目不存在')
- with db() as c:
-  rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
-  if not rev or rev['revision']!=result['material_revision']:raise HTTPException(409,'材料已变化，请重新初筛')
-  insert_snapshot(c,result)
-  c.execute('INSERT INTO screen_runs(id,case_id,material_revision,result_json) VALUES(?,?,?,?)',(uuid.uuid4().hex,case_id,result['material_revision'],json.dumps(result,ensure_ascii=False)))
+ except InterruptedError as exc:raise HTTPException(409,str(exc))
  return result
 
 @router.get('/api/cases/{case_id}/screen/latest')
 def latest_screen(case_id:str):
  with db() as c:
   if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
-  row=c.execute('SELECT result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
+  row=c.execute('SELECT id,result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
+  publication=c.execute('SELECT j.rules_key FROM s9_publications p JOIN s9_jobs j ON j.id=p.job_id WHERE p.screen_id=?',(row['id'],)).fetchone() if row else None
  if not row:return {'result':None,'stale':False}
- result=json.loads(row['result_json']);return {'result':result,'stale':not rev or result['material_revision']!=rev['revision']}
+ from backend.s9.jobs import rules_key
+ result=loads_snapshot(row['result_json']);return {'result':result,'stale':not rev or result['material_revision']!=rev['revision'] or bool((result.get('input_rules_key') or (publication['rules_key'] if publication else None)) and (result.get('input_rules_key') or publication['rules_key'])!=rules_key())}
 
 @router.get('/api/cases/{case_id}/evidence/{evidence_id}')
 def get_evidence(case_id:str,evidence_id:str):

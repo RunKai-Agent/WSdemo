@@ -1,0 +1,3 @@
+# Optional isolated S9-0 selection benchmark dependencies
+numpy==2.5.4
+pydivsufsort==0.0.20

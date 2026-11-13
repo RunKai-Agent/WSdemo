@@ -46,7 +46,7 @@ def load_screen(s):
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(r['case_id'],)).fetchone()
   if not rev or rev['revision']!=r['material_revision']:raise InterruptedError('materials_changed')
   insert_snapshot(c,result)
-  c.execute('INSERT OR IGNORE INTO screen_runs(id,case_id,material_revision,result_json) VALUES(?,?,?,?)',('agent-'+s['run_id'],r['case_id'],r['material_revision'],json.dumps(result,ensure_ascii=False)))
+  c.execute('INSERT OR IGNORE INTO screen_runs(id,case_id,material_revision,result_json,snapshot_key) VALUES(?,?,?,?,?)',('agent-'+s['run_id'],r['case_id'],r['material_revision'],__import__('backend.s9.payloads',fromlist=['dumps_snapshot']).dumps_snapshot(result),result.get('snapshot_key')))
  store.update(s['run_id'],screen_json=json.dumps(result,ensure_ascii=False))
  summary=[];ids=set();support=set()
  for x in result['results']:
@@ -56,7 +56,9 @@ def load_screen(s):
    support.update(v for v in candidate.get('sources',[]) if isinstance(v,str))
    support.update(v for v in candidate.get('evidence_ids',[]) if isinstance(v,str))
    for item in candidate.get('items',[]):support.update(v for k in ('a_source','b_source') if isinstance((v:=item.get(k)),str))
-  summary.append({'tool':x['tool'],'status':x['status'],'inputs':x.get('inputs',{}),'count':len(x.get('findings_candidates',[])),'evidence_ids':available[:12],'warnings':x.get('warnings',[])[:3]})
+  from backend.s9.results import agent_projection as result_summary
+  contract=result_summary(x)
+  summary.append({'contract':contract,'observed_candidate_count':len(x.get('findings_candidates',[])),'tool':x['tool'],'status':x['status'],'inputs':x.get('inputs',{}),'count':contract['candidate_count'],'evidence_ids':available[:12],'warnings':x.get('warnings',[])[:3]})
  if len(summary)>60 or len(ids)>12000:raise RuntimeError('context_budget')
  skills=[]
  roles={d['role'] for d in docs};active=[]
@@ -67,7 +69,7 @@ def load_screen(s):
  active.append('counterevidence-review')
  for name in active:
   item=load_skill(name);skills.append({'name':name,'version':item['version']});store.emit(s['run_id'],'skill_loaded',{'name':name,'version':item['version']})
- store.emit(s['run_id'],'screen',{'tools':len(summary),'candidate_count':sum(x['count'] for x in summary),'evidence_count':len(ids)})
+ store.emit(s['run_id'],'screen',{'tools':len(summary),'candidate_count':sum(x['count'] for x in summary) if all(x['count'] is not None for x in summary) else None,'observed_candidate_count':sum(x['observed_candidate_count'] for x in summary),'evidence_count':len(ids)})
  return {'summary':summary,'evidence_ids':sorted(ids),'support_ids':sorted(support & ids),'documents':docs,'tool_history':[],'steps':0,'counter_done':False,'counter_done_keys':[],'counter_evidence':[],'active_skills':active}
 
 def route_screen(s):
@@ -166,7 +168,7 @@ def wait_node(s):
 def counter_tasks(s):
  tasks={}
  for item in s.get('summary',[]):
-  if not item.get('count'):continue
+  if not item.get('observed_candidate_count',item.get('count')):continue
   name=item['tool'];inputs=item.get('inputs',{})
   if name in ('compare_documents','analyze_quote_pattern'):
    a,b=inputs.get('a'),inputs.get('b')
@@ -215,7 +217,7 @@ def counter_execute(s):
  verified.intersection_update(s.get('evidence_ids',[]))
  done=set(s.get('counter_done_keys',[]));done.add(counter_key(action));remaining=set(counter_tasks(s))-done
  store.emit(s['run_id'],'counterchecked',{'tool':action.tool,'evidence_count':len(verified),'remaining':len(remaining)})
- return {'counter_done':not remaining,'counter_done_keys':sorted(done),'counter_evidence':sorted(verified),'counter_failed':False,'tool_summary':{'tool':action.tool,'status':result.get('status'),'candidate_count':len(result.get('findings_candidates',[]))}}
+ return {'counter_done':not remaining,'counter_done_keys':sorted(done),'counter_evidence':sorted(verified),'counter_failed':False,'tool_summary':{'tool':action.tool,'status':result.get('status'),'candidate_count':result.get('contract',{}).get('candidate_count')}}
 
 def route_after_counter(s):
  if s.get('counter_failed'):return 'partial'

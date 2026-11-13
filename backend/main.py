@@ -1,5 +1,6 @@
 """Application entry point."""
 import os
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,7 +24,19 @@ if os.environ.get("BIAOZHENG_TESTING") != "1":
     mark_recoverable()
     with db() as c:
         c.execute("UPDATE parse_jobs SET status='interrupted' WHERE status IN ('queued','running')")
-app = FastAPI(title='围串标识别')
+from backend.api.s9_jobs import router as s9_jobs_router
+from backend.s9.jobs import start_worker,stop_worker
+
+@asynccontextmanager
+async def lifespan(app):
+    start_worker()
+    try:yield
+    finally:stop_worker()
+
+app = FastAPI(title='围串标识别',lifespan=lifespan)
+app.include_router(s9_jobs_router)
+from backend.api.s9_results import router as s9_results_router
+app.include_router(s9_results_router)
 app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
 if (ROOT / 'frontend' / 'dist').is_dir():
     app.mount('/workspace', StaticFiles(directory=ROOT / 'frontend' / 'dist'), name='workspace')

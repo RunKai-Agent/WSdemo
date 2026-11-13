@@ -1,6 +1,7 @@
 """Immutable, case-scoped report snapshots; no model-generated facts."""
 import hashlib,html,io,json,uuid,re,threading
 from datetime import datetime,timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -10,6 +11,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
 from backend.db import db
+from backend.s9.results import summary as result_summary,render_summary,VERSION
 from backend.agent.graph import verify_id
 from backend.tools.redaction import redact_identifiers
 
@@ -26,17 +28,25 @@ def snapshot(case_id,synthetic):
   if not case or not revision:raise LookupError('项目不存在')
   rev=revision['revision'];screen=c.execute('SELECT id,result_json FROM screen_runs WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(case_id,rev)).fetchone()
   if not screen:raise ValueError('请先对当前材料版本完成确定性初筛')
-  result=json.loads(screen['result_json'])
+  publication=c.execute('SELECT j.rules_key FROM s9_publications p JOIN s9_jobs j ON j.id=p.job_id WHERE p.screen_id=?',(screen['id'],)).fetchone()
+  from backend.s9.jobs import rules_key
+  if publication and publication['rules_key']!=rules_key():raise ValueError('规则已变化，请重新初筛')
+  if c.execute("SELECT 1 FROM s9_jobs WHERE case_id=? AND status IN ('queued','running','paused')",(case_id,)).fetchone():raise ValueError('初筛尚未完成，请完成或取消当前任务后生成报告')
+  result=__import__('backend.s9.payloads',fromlist=['loads_snapshot']).loads_snapshot(screen['result_json'])
+  if result.get('input_rules_key') and result['input_rules_key']!=rules_key():raise ValueError('规则已变化，请重新初筛')
   files=[dict(x) for x in c.execute('SELECT f.id,f.name,f.sha,f.kind,m.role,m.bidder_id FROM files f JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=? ORDER BY f.id',(case_id,))]
   rows=c.execute('''SELECT f.kind,f.id finding_id,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY material_revision DESC LIMIT 1) WHERE f.case_id=? AND v.material_revision=? ORDER BY f.kind,f.id''',(case_id,rev)).fetchall()
-  findings=[];ids=set()
+  findings=[];historical=[];ids=set()
   for row in rows:
    v=dict(row);v['evidence_ids']=json.loads(v.pop('evidence_json'));v['detail']=json.loads(v.pop('detail_json'));v['reviews']=[dict(r) for r in c.execute('SELECT id,decision,note,created_at FROM finding_reviews WHERE version_id=? ORDER BY rowid',(v['id'],))]
+   if result.get('contract_version')==VERSION and v['kind']=='compare_documents' and v['detail'].get('contract_version')!=VERSION:
+    historical.append(v);continue
    ids.update(v['evidence_ids']);ids.update(v['detail'].get('template_evidence_ids',[]));findings.append(v)
   if any(x.get('findings_candidates') for x in result['results']) and not findings:raise ValueError('当前初筛尚未建立线索版本，请重新初筛')
   for group in result['results']:
    ids.update(group.get('evidence_ids',[]))
-  if len(ids)>500 or len(findings)>300:raise ValueError('报告证据超过演示上限')
+  # Text positions remain complete in immutable snapshot directories. Render
+  # source references once; do not expand occurrence products into PDF pages.
   evidence={};file_hashes={}
   for eid in sorted(ids):
    if eid.startswith(('business:','metadata:','s8platform:')):
@@ -53,7 +63,7 @@ def snapshot(case_id,synthetic):
   unresolved=[dict(x) for x in c.execute('''SELECT f.id,f.kind,MAX(v.material_revision) last_revision FROM case_findings f JOIN case_finding_versions v ON v.finding_id=f.id WHERE f.case_id=? GROUP BY f.id HAVING MAX(v.material_revision)<>?''',(case_id,rev))]
   max_review=c.execute('SELECT COALESCE(MAX(r.rowid),0) FROM finding_reviews r JOIN case_finding_versions v ON v.id=r.version_id WHERE v.case_id=?',(case_id,)).fetchone()[0]
   run=c.execute('SELECT id,status,material_revision FROM agent_runs WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(case_id,rev)).fetchone()
- return redact_snapshot({'case':dict(case),'material_revision':rev,'screen_id':screen['id'],'review_revision':max_review,'run':dict(run) if run else None,'synthetic':bool(synthetic),'created_at':datetime.now(timezone.utc).isoformat(),'files':files,'screen':result,'findings':findings,'unresolved':unresolved,'evidence':evidence})
+ return redact_snapshot({'case':dict(case),'material_revision':rev,'screen_id':screen['id'],'review_revision':max_review,'run':dict(run) if run else None,'synthetic':bool(synthetic),'created_at':datetime.now(timezone.utc).isoformat(),'files':files,'screen':result,'findings':findings,'historical_findings':historical,'unresolved':unresolved,'evidence':evidence})
 
 def location(e):
  l=e['source_location'];label=f"{e['name']} · "+(f"第{l['page']}页" if l.get('page') else f"{l['sheet']}!{l['address']}" if l.get('sheet') else f"第{l['line']}行" if l.get('line') else '原文')
@@ -62,13 +72,21 @@ def location(e):
 
 def sections(s):
  yield ('title',('【合成演示】' if s['synthetic'] else '')+'围串标线索调查报告')
- yield ('p',f"项目：{s['case']['name']} | 材料版本：{s['material_revision']} | 快照时间：{s['created_at']}")
+ local_time=datetime.fromisoformat(s['created_at']).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M:%S')
+ yield ('p',f"项目：{s['case']['name']} | 材料版本：{s['material_revision']} | 快照时间：{local_time}（北京时间）")
  yield ('p','本报告为线索辅助研判，不构成串通或违法认定；应结合原件和人工调查复核。')
  yield ('h','一、范围与材料')
  for f in s['files']:yield ('p',f"{f['name']} | {f['role']} | {f['bidder_id'] or '未绑定主体'} | SHA-256 {f['sha']}")
  yield ('h','二、核查范围与材料缺口')
+ yield ('p','结果契约：'+str(s['screen'].get('contract_version','legacy'))+('；状态与页面使用同一摘要。' if s['screen'].get('contract_version')==VERSION else '；历史契约覆盖语义未知，未按新语义回填。'))
  for group in s['screen']['results']:
-  yield ('p',f"{LABELS.get(group['tool'],group['tool'])}：{STATES.get(group['status'],group['status'])}；候选 {len(group.get('findings_candidates',[]))} 条。")
+  yield ('p',f"{LABELS.get(group['tool'],group['tool'])}：{render_summary(group)}。")
+  contract=result_summary(group)
+  if contract.get('parties'):
+   yield ('p','比较材料：'+' / '.join((p.get('file_name') or '材料未知')+' · '+(p.get('bidder') or '主体未知')+' · 标段 '+(p.get('lot_label') or p.get('lot_id') or '未确认') for p in contract['parties']))
+  if contract.get('progress'):yield ('p',f"处理批次：{contract['progress']['processed_batches']} / {contract['progress']['total_batches']}；材料版本：{contract['material_revision']}。")
+  coverage=contract.get('coverage',{})
+  if coverage.get('scanned_characters') is not None:yield ('p','已扫描规范化字符：'+json.dumps(coverage['scanned_characters'],ensure_ascii=False)+'；已核验内容目录：'+str(coverage.get('exact_catalogs_verified'))+'；列明边界：'+str(sum(len(v) for v in coverage.get('uncovered_boundaries',{}).values()))+'处（完整范围保存在快照中）')
   for w in group.get('warnings',[]):yield ('p','限制 / 缺口：'+str(w))
   if group['tool'] in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
    yield ('p','核查规则版本：'+str(group.get('version','未知'))+'；覆盖范围：'+json.dumps(group.get('coverage',{}),ensure_ascii=False))
@@ -77,25 +95,40 @@ def sections(s):
    yield ('p','业务核查范围与事实：'+json.dumps({'coverage':group.get('coverage'),'metrics':group.get('metrics')},ensure_ascii=False))
   if group['tool']=='analyze_quote_pattern':
    metrics=group.get('metrics',{})
+   if metrics.get('diagnostic_version')=='s9-quote-diagnostics-v5':
+    yield ('p',f"报价诊断：匹配 {metrics['matched_count']} 条；有效 {metrics['valid_count']} 条；排除诊断明细 {metrics['excluded_entries']} 条；涉及原始行 {metrics['excluded_row_count']} 行；原因出现 {metrics['reason_occurrences']} 次（同一明细可有多项原因，不等于排除明细数）。")
+    yield ('p',f"系统计算门槛：至少 {metrics['threshold']['min_items']} 条有效明细，来自 quote_rules.json；不是统计显著性或违法认定门槛。")
+    yield ('p','排除原因计数：'+'；'.join(f'{k} {v} 条' for k,v in metrics['exclusion_counts'].items()))
+    for item in metrics.get('items',[])+group.get('exclusions',[]):
+     yield ('p',('有效明细：' if item['status']=='valid' else '排除明细：')+' / '.join(item['key'])+('；'+item['reason'] if item.get('reason') else ''))
+     for side,label in [('a','甲'),('b','乙')]:
+      rows=item[side+'_rows']
+      if not rows:yield ('p',label+'方缺少匹配行；对应材料：'+str(item['files'].get(side,{}).get('file_name') or '未提供'));continue
+      for row in rows:
+       yield ('p',label+'方：'+str(row['file'].get('file_name') or '材料')+'；名称 '+str(row.get('name') or '原文未提供名称')+'；报价 '+str(row['amount'])+'；数量 '+str(row['quantity'])+'；币种 '+str(row['currency'])+'；税口径 '+str(row['tax_basis'])+'；报价口径 '+str(row['price_basis'] or '未明确')+'；来源 ['+str(row['source'] or '缺失')+']；位置 '+str(row.get('location') or '见来源'))
+     for ref in item.get('counterevidence',[]):yield ('p','公开依据：['+ref['evidence_id']+'] '+ref['note'])
    yield ('p','报价规则版本及参数：'+json.dumps(metrics.get('rule_config',{}),ensure_ascii=False))
-   yield ('p','报价核查统计：'+json.dumps({k:metrics.get(k) for k in ('valid_count','ratio_median','ratio_share','difference_median','difference_share','repeat_share','linear')},ensure_ascii=False))
+   if group['status']=='ok':yield ('p','报价核查统计：'+json.dumps({k:metrics.get(k) for k in ('valid_count','ratio_median','ratio_share','difference_median','difference_share','repeat_share','linear')},ensure_ascii=False))
    yield ('p','报价覆盖范围：'+json.dumps(group.get('coverage',{}),ensure_ascii=False))
-  if group.get('exclusions'):
+  if group.get('exclusions') and not (group['tool']=='analyze_quote_pattern' and group.get('metrics',{}).get('diagnostic_version')=='s9-quote-diagnostics-v5'):
    yield ('p',f"反证及排除项：{len(group['exclusions'])} 条。")
    for exclusion in group['exclusions']:
     refs=[exclusion.get(k) for k in ('document','template','evidence_id') if exclusion.get(k) in s['evidence']]
     refs+= [eid for eid in exclusion.get('evidence_ids',[]) if eid in s['evidence']]
-    reason=exclusion.get('reason') or exclusion.get('interpretation') or ('模板覆盖：'+str(exclusion.get('text','')))
+    reason=exclusion.get('reason') or exclusion.get('interpretation') or ('模板覆盖：'+str(exclusion.get('text',''))+('…（预览，完整原文见来源）' if exclusion.get('text_truncated') else ''))
     yield ('p','排除说明：'+str(reason))
     for eid in refs:
      e=s['evidence'][eid];yield ('e',f"反证 [{eid}] {location(e)}：{e['excerpt']}")
  for w in s['screen'].get('warnings',[]):yield ('p','材料缺口：'+str(w))
  for item in s['unresolved']:yield ('p',f"待重新核查的旧线索：{LABELS.get(item['kind'],item['kind'])}，线索编号 {item['id']}，上次材料版本 {item['last_revision']}。")
+ if s['screen'].get('snapshot_key'):yield ('p','完整重复内容及全部位置采用不可变快照分页目录保存，代表片段不等于所有位置。目录：/api/cases/'+s['case']['id']+'/screen/snapshots/'+s['screen']['snapshot_key']+'/groups')
  yield ('h','三、线索、证据及复核')
  if not s['findings']:yield ('p','当前没有可展示的证据化候选；这不代表不存在风险。')
+ printed=set()
  for i,v in enumerate(s['findings'],1):
   yield ('sub',f"{i}. {LABELS.get(v['kind'],v['kind'])} | {'模板已解释' if v['status']=='explained' else '待复核候选'}")
   detail=v['detail'];old=detail.get('prior',detail)
+  if v['kind']=='compare_documents' and old.get('content_group_id'):yield ('p','相同正文已按内容聚合；关联原文来源：'+str(len(v['evidence_ids']))+'个，全部位置见快照目录。')
   if old.get('text'):yield ('p','匹配片段：'+old['text'])
   if old.get('patterns'):yield ('p','规律：'+'、'.join(old['patterns'])+'（演示阈值，不代表统计显著性）')
   for item in old.get('items',[]):
@@ -112,12 +145,19 @@ def sections(s):
    if old.get('owner_bidder_id'):yield ('p',f"材料归属：{old['owner_bidder_id']}；其他主体：{old.get('mentioned_bidder_id','未知')}；字段：{old.get('field','未知')}。")
 
   for eid in v['evidence_ids']:
-   e=s['evidence'][eid];yield ('e',f"支持 [{eid}] {location(e)}：{e['excerpt']}")
+   e=s['evidence'][eid]
+   if eid in printed:yield ('e',f"支持 [{eid}] {location(e)}（原文已列于前述来源）")
+   else:yield ('e',f"支持 [{eid}] {location(e)}：{e['excerpt']}");printed.add(eid)
   for eid in detail.get('template_evidence_ids',[]):
    e=s['evidence'][eid];yield ('e',f"模板反证 [{eid}] {location(e)}：{e['excerpt']}")
   if v['reviews']:
    for r in v['reviews']:yield ('p',f"人工复核：{DECISIONS.get(r['decision'],r['decision'])}；{r['note'] or '无说明'}；{r['created_at']}")
   else:yield ('p','人工复核：本版本尚未复核。')
+ if s.get('historical_findings'):
+  yield ('h','历史契约复核（不计入本次候选）')
+  for old in s['historical_findings']:
+   yield ('p','历史材料版本 '+str(old['material_revision'])+'；原复核记录保留，未按新契约重新解释。')
+   for r in old['reviews']:yield ('p',f"历史人工复核：{DECISIONS.get(r['decision'],r['decision'])}；{r['note'] or '无说明'}。")
  yield ('h','四、快照及局限')
  yield ('p',f"初筛记录：{s['screen_id']}；人工复核序号：{s['review_revision']}；Agent任务：{s['run']['id'] if s['run'] else '未关联'}。")
  yield ('p','证据基于报告生成时的材料版本和原件哈希；模型未参与事实生成。后续材料或复核变化不会改写本报告。')

@@ -1,8 +1,8 @@
 """Local application configuration; never log credentials."""
 import os
 from pathlib import Path
-os.environ["OMP_NUM_THREADS"] = "2"
-os.environ["OPENBLAS_NUM_THREADS"] = "2"
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent

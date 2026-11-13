@@ -7,6 +7,7 @@ from backend.tools.redaction import redact_identifiers
 from backend.tools.service import load_case,quote_rows,screen_case,quote_counterevidence,apply_quote_counterevidence
 from backend.tools.text_compare import compare_documents
 from backend.tools.pricing import compare_quotes
+from backend.tools.quote_diagnostics import party
 from backend.tools.entities import extract_links
 from backend.agent import store
 
@@ -19,12 +20,20 @@ class Action(BaseModel):
  missing: str=Field(default='',max_length=500)
 
 
+def validate_pair_sources(case_id,result):
+ from backend.agent.graph import verify_id
+ hashes={}
+ if any(not verify_id(case_id,eid,hashes) for eid in result.get('evidence_ids',[])):
+  result.update(status='error',metrics={},findings_candidates=[],evidence_ids=[],coverage={'complete':False},warnings=['原件或来源校验失败，请核对材料后重跑'])
+  if result.get('contract'):result['contract'].update(state='failed',label='计算失败',candidate_count=None,evidence_refs=[],coverage={'complete':False})
+ return result
+
 def execute(run_id,action:Action):
  run=store.check_run(run_id);case_id=run['case_id'];revision=run['material_revision']
  args=action.model_dump(exclude={'reason','missing'});key=hashlib.sha256(json.dumps([revision,args],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
  with db() as c:cached=c.execute('SELECT result_json FROM agent_tool_receipts WHERE run_id=? AND request_key=?',(run_id,key)).fetchone()
  if cached:
-  store.emit(run_id,'tool_cached',{'tool':action.tool,'request_key':key});return json.loads(cached['result_json'])
+  store.emit(run_id,'tool_cached',{'tool':action.tool,'request_key':key});result=json.loads(cached['result_json']);return validate_pair_sources(case_id,result) if action.tool in ('compare_documents','check_template_overlap','analyze_quote_pattern') else result
  store.reserve_tool(run_id);started=time.monotonic();result={}
  if action.tool=='inspect_evidence':
   if action.evidence_id.startswith(('business:','metadata:','s8platform:')):
@@ -53,12 +62,13 @@ def execute(run_id,action:Action):
     result={'status':'error','reason':'材料不属于当前案件或投标主体无效'}
    elif action.tool=='analyze_quote_pattern':
     if a['role']!='quote' or b['role']!='quote':result={'status':'error','reason':'必须选择报价材料'}
+    elif not a.get('lot_id') or a['lot_id']!=b.get('lot_id'):result={'status':'needs_input','tool':'analyze_quote_pattern','inputs':{'a':a['id'],'b':b['id']},'warnings':['报价材料标段未确认或不一致，未进行报价比较']}
     else:
-     rows_a,wa=quote_rows(a);rows_b,wb=quote_rows(b);counter=quote_counterevidence(case_id);rows_a=apply_quote_counterevidence(rows_a,counter);rows_b=apply_quote_counterevidence(rows_b,counter);r=compare_quotes(rows_a,rows_b,revision);r.warnings.extend(wa+wb);result=r.model_dump()
+     rows_a,wa=quote_rows(a);rows_b,wb=quote_rows(b);counter=quote_counterevidence(case_id);rows_a=apply_quote_counterevidence(rows_a,counter);rows_b=apply_quote_counterevidence(rows_b,counter);r=compare_quotes(rows_a,rows_b,revision,parties={'a':party(a),'b':party(b)});r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);result=r.model_dump()
    elif a['role']!='bid' or b['role']!='bid':result={'status':'error','reason':'必须选择投标材料'}
    else:
     templates=[x for d in docs if d['role']=='tender_template' for x in d['blocks']]
-    result=compare_documents(a['blocks'],b['blocks'],templates,revision).model_dump()
+    result=compare_documents(a['blocks'],b['blocks'],templates,revision).model_dump();result['inputs']={'a':a['id'],'b':b['id']}
   else:
    bids=[d for d in docs if d['role']=='bid'];result=extract_links(bids,revision).model_dump() if bids else {'status':'needs_input','reason':'缺少投标材料'}
  elif action.tool=='compare_file_metadata':
@@ -74,6 +84,11 @@ def execute(run_id,action:Action):
  elif action.tool=='screen_history':
   response=screen_case(case_id);results=[r for r in response['results'] if r['tool']=='screen_history'];result={'status':'ok' if results and all(r['status']=='ok' for r in results) else 'needs_input','results':results}
  else:result={'status':'error','reason':'工具未开放'}
+ if action.tool in ('compare_documents','check_template_overlap','analyze_quote_pattern'):validate_pair_sources(case_id,result)
+ from backend.s9.results import describe
+ from backend.s9.jobs import snapshot
+ with db() as contract_db:manifest=snapshot(contract_db,case_id)
+ describe(result,manifest['files'],revision)
  elapsed=int((time.monotonic()-started)*1000)
  with db() as c:c.execute('INSERT OR IGNORE INTO agent_tool_receipts(run_id,request_key,tool_name,result_json,args_json) VALUES(?,?,?,?,?)',(run_id,key,action.tool,json.dumps(result,ensure_ascii=False),json.dumps(args,ensure_ascii=False)))
  store.emit(run_id,'tool_result',{'tool':action.tool,'status':result.get('status'),'duration_ms':elapsed,'request_key':key})

@@ -1,7 +1,7 @@
 """Append-only, case-bound input contract for S8 platform and manual records."""
 import json,uuid
 from typing import Literal
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 from backend.db import db
 
@@ -111,15 +111,39 @@ def add_s8_record(case_id:str,body:S8Record):
  return {'id':ident,'revision':rev,'replayed':False}
 
 @router.get('/api/cases/{case_id}/s8-records')
-def list_s8_records(case_id:str,lot_id:str='',bidder_id:str='',limit:int=100,offset:int=0):
+def list_s8_records(case_id:str,lot_id:str='',bidder_id:str='',limit:int=100,offset:int=0,current_only:bool=False):
  if offset<0 or not 1<=limit<=100:raise HTTPException(422,'单次最多100条')
  with db() as c:
   if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
-  rows=c.execute('SELECT id,revision,record_json,created_at FROM s8_records WHERE case_id=? AND (?=\'\' OR lot_id=?) AND (?=\'\' OR bidder_id=?) ORDER BY revision LIMIT ? OFFSET ?',(case_id,lot_id,lot_id,bidder_id,bidder_id,limit+1,offset)).fetchall()
+  rows=c.execute('''SELECT s.id,s.revision,s.record_json,s.created_at FROM s8_records s WHERE s.case_id=? AND (?='' OR s.lot_id=?) AND (?='' OR s.bidder_id=?) AND (?=0 OR NOT EXISTS (SELECT 1 FROM s8_records n WHERE n.case_id=s.case_id AND json_extract(n.record_json,'$.supersedes_id')=s.id)) ORDER BY s.revision LIMIT ? OFFSET ?''',(case_id,lot_id,lot_id,bidder_id,bidder_id,int(current_only),limit+1,offset)).fetchall()
  result=[]
  for row in rows[:limit]:
   item=json.loads(row['record_json']);item.pop('identifier_value',None);item.pop('ocr_original_identifier',None);result.append({'id':row['id'],'revision':row['revision'],'created_at':row['created_at'],**item})
  return {'records':result,'limit':limit,'offset':offset,'has_more':len(rows)>limit,'notice':'号码不在列表中返回；平台记录待核验'}
+
+@router.get('/api/cases/{case_id}/s8-person-sources')
+def person_sources(case_id:str,file_id:str,offset:int=0,limit:int=30,search:str=Query(default='',max_length=100)):
+ """Source picker for manual corrections; identities and ownership stay server-checked."""
+ if offset<0 or not 1<=limit<=100:raise HTTPException(422,'分页范围无效')
+ from backend.tools.service import load_case
+ from backend.agent.graph import verify_id
+ from backend.ingestion.lot_scope import project_scope
+ with db() as c:
+  row=c.execute('SELECT m.role,m.bidder_id FROM files f JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=? AND f.id=?',(case_id,file_id)).fetchone()
+  if not row or row['role'] not in ('bid','quote') or not row['bidder_id']:raise HTTPException(404,'未找到本项目已绑定投标人的材料')
+  scope=project_scope(c,case_id)
+ _,docs=load_case(case_id,[file_id])
+ doc=docs[0]
+ if doc.get('parse_limit_exceeded'):raise HTTPException(422,'材料超出核对范围，请拆分材料后再核对')
+ sources=[{'id':b['source'],'text':b['text'],'location':b['location']} for b in doc['blocks']]
+ sources += [{'id':v['source'],'text':str(v.get('raw','')),'location':{k:v.get(k) for k in ('sheet','row','address')},'quality_flags':v.get('quality_flags',[])} for v in doc['cells']]
+ sources=[s for s in sources if s['text'].strip() and (not search or search.casefold() in s['text'].casefold())]
+ page=sources[offset:offset+limit];hashes={}
+ if any(not verify_id(case_id,s['id'],hashes) for s in page):raise HTTPException(409,'原件或来源已变化，请重新导入后核对')
+ for s in page:
+  s['truncated']=len(s['text'])>5000;s['text']=s['text'][:5000]
+ lot=doc.get('lot_id') or (scope['lot_id'] if scope['mode']=='single' else '')
+ return {'sources':page,'offset':offset,'has_more':offset+limit<len(sources),'file_id':file_id,'file_name':doc['name'],'bidder_id':doc['bidder_id'],'lot_id':lot,'scope_mode':scope['mode']}
 
 
 class DocumentLot(BaseModel):

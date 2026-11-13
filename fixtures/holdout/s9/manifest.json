@@ -1,0 +1,32 @@
+{
+  "seed": 910,
+  "oracle_seed": 911,
+  "threshold_unicode_characters": 30,
+  "labels": "labelled.json: manually predetermined file-pair labels, independent of algorithm output",
+  "actual": "actual-parsed.json and raw/: immutable read-only-copy inputs; original cases/annotations not edited",
+  "synthetic_large": "scripts/benchmark_s9.py: 100x20000 Unicode, random and common-prefix16000; expected random={(0,1)}, repeat=all 4950 pairs; reproducible generation hashes in benchmarks.json",
+  "files": {
+    "fixtures/holdout/s9/actual-parsed.json": "a95a684805f83d2f1d91e2f4adc1087332a5462719954f5515fc77f0b9477790",
+    "fixtures/holdout/s9/labelled.json": "892f79c2c867b940066191d47a05b649ce68832810bd587f000794eedfbb47fd",
+    "fixtures/holdout/s9/raw/80ae8be01ff0": "f3fdf4ec85abe269fd67948eba6f7c70256418e97014ba3f0721af31b30d1d74",
+    "fixtures/holdout/s9/raw/4c77802201ea": "a0fdb971543c4ada1a2fdc7fceae0f97e7854feb18b9bc09553f0d3b9a3a2157",
+    "fixtures/holdout/s9/raw/117ff714b367": "a0fdb971543c4ada1a2fdc7fceae0f97e7854feb18b9bc09553f0d3b9a3a2157",
+    "fixtures/holdout/s9/raw/e40144748588": "f659037b951219fd7fc718c9ed0268c2c8afee1232f5e6108c72a791776a198f",
+    "fixtures/holdout/s9/raw/efb186e86c44": "89237298baecdf6d3c4ed0ada12d2ea402ffcfd6d2f639385ae453e98fdab6e2",
+    "fixtures/holdout/s9/raw/107ae56b86ad": "5f481584e4ea39ac6542c56014a3b3be1d28653b44af4664f7bd7dc706c97436",
+    "fixtures/holdout/s9/raw/760928ac9dc9": "7f13fb2cc36101a8f382624e4aadd9569162c36bbfe118cbf658f5ef867c7b76",
+    "fixtures/holdout/s9/raw/22945ba3ce8a": "157ded7bb7706264b1331c954ed50effa240d1e9ca38a55e619ebbb96d35dbcd",
+    "fixtures/holdout/s9/raw/b630e5d80099": "f659037b951219fd7fc718c9ed0268c2c8afee1232f5e6108c72a791776a198f",
+    "fixtures/holdout/s9/raw/9a5c7d8c5fc6": "157ded7bb7706264b1331c954ed50effa240d1e9ca38a55e619ebbb96d35dbcd",
+    "fixtures/holdout/s9/raw/93832eb182f7": "17b6baa6f8813defbc78d1368d0c840f477c5459d0fb2e52fea0217878c90577",
+    "fixtures/holdout/s9/raw/59859e5db6a2": "00c883672b8e96e24b0390e43a5b3bb9678eb88190099fcf3af50312890b2171",
+    "fixtures/holdout/s9/raw/cfe790770bd0": "17b6baa6f8813defbc78d1368d0c840f477c5459d0fb2e52fea0217878c90577",
+    "fixtures/holdout/s9/raw/8d8182a94903": "5f481584e4ea39ac6542c56014a3b3be1d28653b44af4664f7bd7dc706c97436",
+    "fixtures/holdout/s9/raw/ed986da378d2": "f3fdf4ec85abe269fd67948eba6f7c70256418e97014ba3f0721af31b30d1d74",
+    "fixtures/holdout/s9/raw/f5e86b4dcc17": "7f13fb2cc36101a8f382624e4aadd9569162c36bbfe118cbf658f5ef867c7b76",
+    "fixtures/holdout/s9/raw/4f79f8baae9d": "f50a9e28b54db8a9483ced9b861c7fc3eb5579653e56cf444da825a199dabb38",
+    "fixtures/holdout/s9/raw/1d302d688642": "89237298baecdf6d3c4ed0ada12d2ea402ffcfd6d2f639385ae453e98fdab6e2",
+    "fixtures/holdout/s9/raw/8d9b47b44cfc": "00c883672b8e96e24b0390e43a5b3bb9678eb88190099fcf3af50312890b2171",
+    "fixtures/holdout/s9/raw/abab27fbceb2": "f50a9e28b54db8a9483ced9b861c7fc3eb5579653e56cf444da825a199dabb38"
+  }
+}

@@ -27,12 +27,23 @@ def parse_docx(raw:bytes,progress=None)->dict[str,Any]:
  with safe_zip(raw) as z:
   tree=xml_read(z,'word/document.xml');body=tree.find(W+'body')
   if body is None:raise ValueError('Word 文档缺少正文')
-  blocks=[];cells=[];lines=[];line=0;table=0
+  blocks=[];cells=[];lines=[];line=0;table=0;flow_section=0
   for item in body:
    if item.tag==W+'p':
-    value=text_of(item)
-    if value:
-     line+=1;blocks.append({'line':line,'text':value,'method':'docx_text','quality_flags':[]});lines.append(value)
+    # Explicit page/section breaks fence textual order; Word page numbers are unknown.
+    if item.find('.//'+W+'pageBreakBefore') is not None:flow_section+=1
+    pieces=[]
+    for node in item.iter():
+     if node.tag==W+'t':pieces.append(node.text or '')
+     elif node.tag==W+'tab':pieces.append('\t')
+     elif node.tag in (W+'br',W+'cr'):pieces.append('\f' if node.get(W+'type')=='page' else '\n')
+     elif node.tag==W+'lastRenderedPageBreak':pieces.append('\f')
+    for n,value in enumerate(''.join(pieces).split('\f')):
+     if n:flow_section+=1
+     value=value.strip()
+     if value:
+      line+=1;blocks.append({'line':line,'text':value,'method':'docx_text','flow_section':flow_section,'quality_flags':[]});lines.append(value)
+    if item.find('.//'+W+'sectPr') is not None:flow_section+=1
    elif item.tag==W+'tbl':
     table+=1;sheet='Word表'+str(table)
     for row,element in enumerate(item.findall(W+'tr'),1):
@@ -42,7 +53,7 @@ def parse_docx(raw:bytes,progress=None)->dict[str,Any]:
       value=text_of(cell)
       if value:
        cells.append({'sheet':sheet,'row':row,'column':col,'address':f'{row}:{col}','raw':value,'value':value,'quality_flags':[]})
-       line+=1;blocks.append({'line':line,'text':value,'method':'docx_table','quality_flags':[]});lines.append(value)
+       line+=1;blocks.append({'line':line,'text':value,'method':'docx_table','flow_section':flow_section,'table_id':sheet,'table_row':row,'table_column':col,'quality_flags':[]});lines.append(value)
    if len(blocks)>10000 or len(cells)>10000:raise ValueError('Word 内容超过安全解析上限')
   flags=[];seen=set();all_media=[n for n in z.namelist() if n.startswith('word/media/') and not n.endswith('/')]
   relationship_ns='{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
