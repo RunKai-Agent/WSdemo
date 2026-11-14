@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='biaozheng-p1-') as tmp:
   from backend.agent import store
   def fake_model(run_id,instruction,context):
    store.reserve_model(run_id)
-   if instruction.startswith('返回JSON'):
+   if '返回JSON：' in instruction:
     ids=context.get('support_evidence_ids',[])
     return {'claims':[{'text':'合成样本线索，需人工复核','evidence_ids':[ids[0]]}] if ids else [],'missing':[]}
    if instruction.startswith('作为独立复核员'):

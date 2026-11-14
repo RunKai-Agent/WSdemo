@@ -41,7 +41,11 @@ def latest_screen(case_id:str):
   publication=c.execute('SELECT j.rules_key FROM s9_publications p JOIN s9_jobs j ON j.id=p.job_id WHERE p.screen_id=?',(row['id'],)).fetchone() if row else None
  if not row:return {'result':None,'stale':False}
  from backend.s9.jobs import rules_key
- result=loads_snapshot(row['result_json']);return {'result':result,'stale':not rev or result['material_revision']!=rev['revision'] or bool((result.get('input_rules_key') or (publication['rules_key'] if publication else None)) and (result.get('input_rules_key') or publication['rules_key'])!=rules_key())}
+ result=loads_snapshot(row['result_json'])
+ from backend.agent.assessment_updates import latest as latest_assessment
+ investigated=latest_assessment(case_id,result['material_revision'],result.get('snapshot_key'))
+ if investigated:result['assessment']=investigated
+ return {'result':result,'stale':not rev or result['material_revision']!=rev['revision'] or bool((result.get('input_rules_key') or (publication['rules_key'] if publication else None)) and (result.get('input_rules_key') or publication['rules_key'])!=rules_key())}
 
 @router.get('/api/cases/{case_id}/evidence/{evidence_id}')
 def get_evidence(case_id:str,evidence_id:str):

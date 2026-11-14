@@ -58,7 +58,7 @@ class PlatformTests(S8ApiTests):
   script=[{'tool':'request_materials','missing':'更多材料'}, {'tool':'finish'}, {'tool':'finish'}, {'claims':[{'text':'同一来源主体标识一致，待核验','evidence_ids':[eid]}],'missing':[]}]
   with patch.object(graph,'DATA_DIR',Path(self.tmp.name)/'data'),patch.dict('os.environ',{'OPENAI_API_KEY':'synthetic'}),patch.object(graph,'call_json',side_effect=script):
    result=graph.run_graph(rid)
-  self.assertEqual(store.run_row(rid)['status'],'completed');self.assertTrue(result['final']['counterchecked'])
+  self.assertEqual(store.run_row(rid)['status'],'partial');self.assertTrue(result['final']['counter_tools_completed'])
   with db() as c:tools=[x['tool_name'] for x in c.execute('SELECT tool_name FROM agent_tool_receipts WHERE run_id=?',(rid,))]
   self.assertIn('screen_management_members',tools)
  def test_agent_s8_interrupt_resume_reuses_receipt(self):
@@ -72,7 +72,7 @@ class PlatformTests(S8ApiTests):
    with patch.object(graph,'call_json',side_effect=[{'tool':'request_materials','missing':'需补充'}, {'tool':'request_materials','missing':'需人工复核'}]):first=graph.run_graph(rid)
    self.assertTrue(first.get('__interrupt__'))
    with patch.object(graph,'call_json',side_effect=[{'tool':'finish'},{'tool':'finish'},{'claims':[{'text':'同一来源主体标识一致，待核验','evidence_ids':[eid]}],'missing':[]}]):second=graph.run_graph(rid,resume={'note':'合成复核说明'})
-  self.assertTrue(second['final']['counterchecked']);self.assertEqual(store.run_row(rid)['status'],'completed')
+  self.assertTrue(second['final']['counter_tools_completed']);self.assertEqual(store.run_row(rid)['status'],'partial')
   with db() as c:receipts=c.execute("SELECT count(*) FROM agent_tool_receipts WHERE run_id=? AND tool_name='screen_management_members'",(rid,)).fetchone()[0]
   self.assertEqual(receipts,1)
  def test_correction_changes_revision_and_preserves_old_report(self):

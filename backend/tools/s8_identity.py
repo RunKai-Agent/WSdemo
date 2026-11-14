@@ -60,7 +60,7 @@ def screen_people(records,kind,revision=0):
   if not comparable_scope(a,b):continue
   relation=identity_relation(a,b)
   if relation=='unknown':continue
-  item={'synthetic':bool(a.get('synthetic') or b.get('synthetic')),'subject_type':a.get('subject_type') or 'unknown','subject_names':[a.get('name',''),b.get('name','')],'relation':relation,'subjects':[a['bidder_id'],b['bidder_id']],'roles':[a.get('original_role') or a['role'],b.get('original_role') or b['role']],'sources':list(dict.fromkeys([a['source_id'],b['source_id']]+a.get('additional_sources',[])+b.get('additional_sources',[]))),'interpretation':'同一来源的主体标识一致，待复核' if relation=='platform_subject_match' else '身份编号一致，待复核' if relation=='identifier_match' else ('同名但编号冲突，不合并' if relation=='identifier_conflict' else '姓名一致，身份待核验')}
+  item={'lot_id':a['lot_id'],'case_id':a['case_id'],'current_assignment_verified':bool(a.get('current_assignment_verified') and b.get('current_assignment_verified')),'identity_key':__import__('hashlib').sha256(repr((a.get('identifier_type',''),a.get('issuer',''),normalized_identifier(a.get('identifier_value')),normalized_identifier(b.get('identifier_value')))).encode()).hexdigest() if relation=='identifier_match' else '', 'synthetic':bool(a.get('synthetic') or b.get('synthetic')),'subject_type':a.get('subject_type') or 'unknown','subject_names':[a.get('name',''),b.get('name','')],'relation':relation,'subjects':[a['bidder_id'],b['bidder_id']],'roles':[a.get('original_role') or a['role'],b.get('original_role') or b['role']],'sources':list(dict.fromkeys([a['source_id'],b['source_id']]+a.get('additional_sources',[])+b.get('additional_sources',[]))),'interpretation':'同一来源的主体标识一致，待复核' if relation=='platform_subject_match' else '身份编号一致，待复核' if relation=='identifier_match' else ('同名但编号冲突，不合并' if relation=='identifier_conflict' else '姓名一致，身份待核验')}
   if kind=='handler':item['authorization_scopes']=[a.get('authorization_scope',''),b.get('authorization_scope','')]
   if relation=='identifier_conflict':exclusions.append(item)
   else:candidates.append(item)
@@ -108,6 +108,10 @@ def records_for_case(case_id):
     field_row=c.execute('SELECT excerpt FROM evidence_records WHERE case_id=? AND id=?',(case_id,source_id)).fetchone()
     if not record.get(field) or not field_row or record[field] not in field_row['excerpt']:identity_fields_verified=False
   record['identifier_fields_verified']=identity_fields_verified
+  role_source=record.get('field_sources',{}).get('role',record['source_id'])
+  with db() as c:assignment=c.execute('SELECT excerpt FROM evidence_records WHERE case_id=? AND id=?',(case_id,role_source)).fetchone()
+  assignment_text=assignment['excerpt'] if assignment else ''
+  record['current_assignment_verified']=bool(re.search(r'本项目|本次投标|拟派',assignment_text)) and not any(x in assignment_text for x in ('历史业绩','过往项目','曾任'))
 
   record['principal_validated']=record.get('principal') in (valid_names|{record['bidder_id']}) if record.get('kind')=='handler' else True
   if record.get('kind')=='handler':

@@ -18,7 +18,9 @@ parse_semaphore = asyncio.Semaphore(1)
 def health():
  try:
   with db() as c: c.execute('SELECT 1').fetchone()
-  return {'status':'ok','database':'ok','model':'configured' if os.getenv('OPENAI_API_KEY') else 'not_configured'}
+  from backend.tools.assessment_contract import VERSION as business_version
+  from backend.s9.results import VERSION as result_version
+  return {'business_contract':business_version,'result_contract':result_version,'status':'ok','database':'ok','model':'configured' if os.getenv('OPENAI_API_KEY') else 'not_configured'}
  except Exception:
   raise HTTPException(503,'数据库不可用')
 

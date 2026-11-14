@@ -1,27 +1,43 @@
-"""Business triage separates reproducible observations from supported issues.
+"""Versioned business interpretation; raw matches remain inspectable observations."""
+from backend.tools.assessment_contract import VERSION,RULES,TOOL_RULE,digest,references,observations
 
-Raw tool candidates are immutable inputs, never interpreted as legal findings.
-"""
-import hashlib,json
-VERSION='business-assessment-v1'
-WEAK={'compare_documents','compare_file_metadata','extract_and_link_entities','screen_history','analyze_quote_pattern','inspect_company_mentions'}
+TITLES={'R01':'不同投标人的本次投标授权或办理主体身份一致','R02':'不同投标人的拟派管理人员身份一致','R03':'本次投标关键主体字段出现其他投标人信息','R04':'自主方案存在经核实的异常对应','R05':'自主报价存在经核实的异常规律','R06':'上传回单记载的保证金付款账户一致','R07':'可比历史交易存在持续异常行为'}
 
-def assess(snapshot):
- issues={};observations=[];gaps=[]
- for group in snapshot.get('results',[]):
-  tool=group['tool']
-  if group.get('status') in ('error','partial'):
-   gaps.append({'tool':tool,'reason':group.get('warnings',[])})
-  for candidate in group.get('findings_candidates',[]):
-   relation=candidate.get('relation')
-   supported=tool in ('screen_management_members','screen_bid_handlers') and relation=='identifier_match' and group.get('status')=='ok'
-   refs=sorted(set(candidate.get('sources',[])+candidate.get('evidence_ids',[])))
-   if not supported or not refs:
-    observations.append({'tool':tool,'candidate':candidate,'assessment':'needs_investigation','reason':'原始命中尚不足以升级为业务异常'})
-    continue
-   subjects=sorted(candidate.get('subjects',[]));roles=sorted(candidate.get('roles',[]))
-   key=hashlib.sha256(json.dumps([tool,subjects,roles,candidate.get('subject_names')],ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:24]
-   title='不同投标人的项目管理人员身份编号一致' if tool=='screen_management_members' else '不同投标人的投标办理主体身份编号一致'
-   issue=issues.setdefault(key,{'id':key,'rule_version':VERSION,'tool':tool,'title':title,'subjects':subjects,'roles':roles,'evidence_ids':[],'assessment':'supported_for_review','reason':'身份编号、岗位及比较范围已通过工具核验；请核对原文和适用规则。'})
-   issue['evidence_ids']=sorted(set(issue['evidence_ids']+refs))
- return {'version':VERSION,'issues':list(issues.values()),'observations':observations,'gaps':gaps,'issue_count':len(issues),'notice':'业务初筛线索，非违法认定；尚需调查的观察不计入明确异常。'}
+def assess(snapshot, verify=None):
+ values=observations(snapshot);issues={};checks=[];gaps=[]
+ context=snapshot.get('procurement_context',{'regime':'unknown','method':'unknown','evidence_ids':[],'legal_finding':False})
+ if context.get('evidence_ids') and (verify is None or not all(verify(e) for e in context['evidence_ids'])):context={'regime':'unknown','method':'unknown','evidence_ids':[],'legal_finding':False}
+ if context.get('regime') in ('unknown','conflict') or context.get('method') in ('unknown','conflict'):
+  gaps.append({'tool':'procurement_scope','state':'needs_materials','optional':False,'reason':['适用制度或招标方式缺少明确来源或存在冲突；仅输出材料事实，不认定法定情形']})
+ checks.append({'tool':'procurement_scope','state':'needs_materials' if gaps else 'completed','optional':False,'reasons':[context.get('regime','unknown'),context.get('method','unknown')],'evidence_ids':context.get('evidence_ids',[])})
+ groups=snapshot.get('results',[])
+ for group in groups:
+  temporal=group.get('metrics',{}).get('temporal_review')
+  if temporal:
+   checks.append({'tool':'history_behavior_scope','state':temporal['state'],'optional':True,'reasons':['历史范围字段缺失：'+','.join(temporal.get('missing_fields',[]))] if temporal['state']=='not_evaluated' else ['已按同类型、区域、有效参投主体及时间筛查重复中标顺序；仍需调查正常解释']})
+  optional=group['tool'] in ('screen_history','screen_participation','screen_deposit_sources')
+  state={'ok':'completed','partial':'partial','error':'failed','needs_input':'needs_materials'}.get(group.get('status'),'not_executed')
+  checks.append({'tool':group['tool'],'state':state,'optional':optional,'reasons':group.get('warnings',[]),'scope':group.get('inputs',{})})
+  if state in ('failed','partial','needs_materials'):
+   gaps.append({'tool':group['tool'],'state':state,'optional':optional,'reason':group.get('warnings',[])})
+ for obs in values:
+  if obs['status']!='needs_investigation':continue
+  c=obs['candidate'];rule=obs['rule_id'];refs=obs['evidence_ids'];lot=c.get('lot_id','')
+  valid=bool(refs) and verify is not None and all(verify(e) for e in refs)
+  # Only tool-verified complete identity and scope facts can be promoted here.
+  identity=rule in ('R01','R02') and c.get('relation')=='identifier_match' and bool(c.get('identity_key')) and c.get('current_assignment_verified') is True and bool(lot)
+  deposit=rule=='R06' and c.get('verified_outgoing_deposit') is True and bool(lot)
+  subjects=sorted(set(c.get('subjects',[])))
+  supported=valid and len(subjects)>=2 and (identity or deposit)
+  if supported:
+   roles=sorted(c.get('roles',[]))
+   key=digest([VERSION,snapshot['case_id'],lot,rule,subjects,c.get('identity_key') or c.get('payer_key'),sorted(zip(c.get('subjects',[]),c.get('roles',[])))])
+   issue=issues.setdefault(key,{'id':key,'case_id':snapshot['case_id'],'lot_id':lot,'rule_id':rule,'rule_version':VERSION,'regime':context['regime'],'procurement_method':context['method'],'scope_evidence_ids':context.get('evidence_ids',[]),'title':TITLES[rule],'subjects':subjects,'roles':roles,'evidence_ids':[],'counterevidence_ids':[],'observation_ids':[],'status':'supported_for_review','reason':'本次身份或付款事实及同一标段来源已核验；须结合适用制度人工复核。','material_revision':snapshot['material_revision']})
+   issue['evidence_ids']=sorted(set(issue['evidence_ids']+refs));issue['observation_ids'].append(obs['id']);obs.update(status='supported_for_review',issue_id=key)
+  elif not valid:obs['reason']='来源尚未核验或无效；不能升级为问题'
+  else:obs['reason']='需核查具体事实、正常解释及适用范围'
+ # Missing optional external records describe coverage, rather than fail every case.
+ for tool,rule in [('screen_deposit_sources','R06')]:
+  if not any(g['tool']==tool for g in groups):checks.append({'tool':tool,'rule_id':rule,'state':'not_evaluated','optional':True,'reasons':['尚未提供受控付款记录；未连接银行']})
+ incomplete=any(not g['optional'] for g in gaps) or bool(snapshot.get('warnings'))
+ return {'procurement_context':context,'version':VERSION,'case_id':snapshot['case_id'],'material_revision':snapshot['material_revision'],'rule_version':VERSION,'issues':list(issues.values()),'observations':values,'checks':checks,'gaps':gaps,'issue_count':len(issues),'observation_count':len(values),'raw_candidate_count':sum(len(g.get('findings_candidates',[])) for g in groups),'status':'partial' if incomplete else 'completed','investigation_status':'not_started','notice':'业务初筛事实供人工核查，不构成违法认定。'}

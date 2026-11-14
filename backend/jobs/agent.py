@@ -20,7 +20,7 @@ def _worker(run_id,resume,recover):
    row=store.run_row(run_id)
    if row['status']=='running':store.update(run_id,status='partial',error_code='incomplete');store.emit(run_id,'partial',{'reason':'调查未完成'})
  except InterruptedError as e:
-  status='cancelled' if str(e)=='cancelled' else 'partial';code='cancelled' if status=='cancelled' else 'materials_changed'
+  status='cancelled' if str(e)=='cancelled' else 'partial';code='cancelled' if status=='cancelled' else 'rules_changed' if str(e)=='rules_changed' else 'materials_changed'
   store.update(run_id,status=status,error_code=code);store.emit(run_id,status,{'reason':code})
  except Exception as e:
   code=str(e) if str(e) in {'model_budget','tool_budget','context_budget','invalid_evidence_reference','invalid_model_output','invalid_final','untrusted_evidence_id','invalid_action'} else 'execution_failed'

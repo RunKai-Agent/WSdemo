@@ -21,7 +21,12 @@ def case_findings(case_id:str,status:str='',subject:str=''):
   if not rev:raise HTTPException(404,'项目不存在')
   rows=c.execute('''SELECT f.id AS finding_id,f.kind,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY vv.material_revision DESC LIMIT 1) WHERE f.case_id=? ORDER BY v.created_at DESC,f.id''',(case_id,)).fetchall()
   recent=c.execute('SELECT result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
-  current_contract=json.loads(recent[0]).get('contract_version') if recent else None
+  from backend.s9.payloads import loads_snapshot
+  current_result=loads_snapshot(recent[0]) if recent else {}
+  current_contract=current_result.get('contract_version')
+  from backend.agent.assessment_updates import latest as latest_assessment
+  investigated=latest_assessment(case_id,rev['revision'],current_result.get('snapshot_key'))
+  current_issues={i['id']:i for i in (investigated or current_result.get('assessment') or {}).get('issues',[])}
   out=[];file_hashes={}
   for row in rows:
    item=version(row,c);item['stale']=item['material_revision']!=rev['revision']
@@ -34,6 +39,8 @@ def case_findings(case_id:str,status:str='',subject:str=''):
    if subject:
     holders=[x['bidder_id'] or '' for eid in item['evidence_ids'] for x in c.execute('SELECT m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id))]
     if subject not in json.dumps(item['detail'],ensure_ascii=False) and not any(subject in name for name in holders):continue
+   if item['detail'].get('id') in current_issues:item['detail']={**item['detail'],**current_issues[item['detail']['id']]}
+   item['observation_only']=bool(current_result.get('assessment')) and not item['kind'].startswith('business:')
    out.append(item)
   return {'material_revision':rev['revision'],'findings':out}
 @router.get('/api/findings/{finding_id}/versions')

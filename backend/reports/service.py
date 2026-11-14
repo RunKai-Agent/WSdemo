@@ -34,6 +34,9 @@ def snapshot(case_id,synthetic):
   if c.execute("SELECT 1 FROM s9_jobs WHERE case_id=? AND status IN ('queued','running','paused')",(case_id,)).fetchone():raise ValueError('初筛尚未完成，请完成或取消当前任务后生成报告')
   result=__import__('backend.s9.payloads',fromlist=['loads_snapshot']).loads_snapshot(screen['result_json'])
   if result.get('input_rules_key') and result['input_rules_key']!=rules_key():raise ValueError('规则已变化，请重新初筛')
+  from backend.agent.assessment_updates import latest as latest_assessment
+  investigated=latest_assessment(case_id,rev,result.get('snapshot_key'))
+  if investigated:result['assessment']=investigated
   files=[dict(x) for x in c.execute('SELECT f.id,f.name,f.sha,f.kind,m.role,m.bidder_id FROM files f JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=? ORDER BY f.id',(case_id,))]
   rows=c.execute('''SELECT f.kind,f.id finding_id,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY material_revision DESC LIMIT 1) WHERE f.case_id=? AND v.material_revision=? ORDER BY f.kind,f.id''',(case_id,rev)).fetchall()
   findings=[];historical=[];ids=set()
@@ -47,6 +50,7 @@ def snapshot(case_id,synthetic):
    ids.update(group.get('evidence_ids',[]))
   # Text positions remain complete in immutable snapshot directories. Render
   # source references once; do not expand occurrence products into PDF pages.
+  ids.update(result.get('assessment',{}).get('procurement_context',{}).get('evidence_ids',[]))
   evidence={};file_hashes={}
   for eid in sorted(ids):
    if eid.startswith(('business:','metadata:','s8platform:')):
@@ -77,7 +81,19 @@ def sections(s):
  yield ('p','本报告为线索辅助研判，不构成串通或违法认定；应结合原件和人工调查复核。')
  yield ('h','一、范围与材料')
  for f in s['files']:yield ('p',f"{f['name']} | {f['role']} | {f['bidder_id'] or '未绑定主体'} | SHA-256 {f['sha']}")
- yield ('h','二、核查范围与材料缺口')
+ assessment=s['screen'].get('assessment')
+ if assessment:
+  yield ('h','二、规则初筛业务结果')
+  yield ('p',f"重点问题 {assessment['issue_count']} 项；待调查观察 {sum(o['status']=='needs_investigation' for o in assessment['observations'])} 项；深度调查：{s.get('run',{}).get('status','未执行') if s.get('run') else '未执行'}。")
+  for issue in assessment['issues']:
+   yield ('sub',issue['title'])
+   yield ('p','涉及：'+' / '.join(issue['subjects'])+'；标段：'+issue['lot_id']+'。'+issue['reason'])
+   for eid in issue['evidence_ids']:
+    e=s['evidence'][eid];yield ('e',f"[{eid}] {location(e)}：{e['excerpt']}")
+  if assessment['status']=='partial':yield ('p','规则初筛未完整完成；缺口见检查记录。')
+  elif not assessment['issues']:yield ('p','规则初筛完成，未发现明确异常（建议人工复审）。')
+ yield ('appendix_begin','检查记录、观察和人工复核（不计入重点问题）')
+ yield ('h','检查记录与覆盖范围')
  yield ('p','结果契约：'+str(s['screen'].get('contract_version','legacy'))+('；状态与页面使用同一摘要。' if s['screen'].get('contract_version')==VERSION else '；历史契约覆盖语义未知，未按新语义回填。'))
  for group in s['screen']['results']:
   yield ('p',f"{LABELS.get(group['tool'],group['tool'])}：{render_summary(group)}。")
@@ -123,9 +139,10 @@ def sections(s):
  for item in s['unresolved']:yield ('p',f"待重新核查的旧线索：{LABELS.get(item['kind'],item['kind'])}，线索编号 {item['id']}，上次材料版本 {item['last_revision']}。")
  if s['screen'].get('snapshot_key'):yield ('p','完整重复内容及全部位置采用不可变快照分页目录保存，代表片段不等于所有位置。目录：/api/cases/'+s['case']['id']+'/screen/snapshots/'+s['screen']['snapshot_key']+'/groups')
  yield ('h','三、线索、证据及复核')
- if not s['findings']:yield ('p','当前没有可展示的证据化候选；这不代表不存在风险。')
+ if not s['findings'] and not assessment:yield ('p','当前没有可展示的证据化候选；这不代表不存在风险。')
  printed=set()
  for i,v in enumerate(s['findings'],1):
+  if assessment and not v['kind'].startswith('business:'):yield ('p','以下为原始观察的人工复核记录，不计入重点问题。')
   yield ('sub',f"{i}. {LABELS.get(v['kind'],v['kind'])} | {'模板已解释' if v['status']=='explained' else '待复核候选'}")
   detail=v['detail'];old=detail.get('prior',detail)
   if v['kind']=='compare_documents' and old.get('content_group_id'):yield ('p','相同正文已按内容聚合；关联原文来源：'+str(len(v['evidence_ids']))+'个，全部位置见快照目录。')
@@ -158,6 +175,7 @@ def sections(s):
   for old in s['historical_findings']:
    yield ('p','历史材料版本 '+str(old['material_revision'])+'；原复核记录保留，未按新契约重新解释。')
    for r in old['reviews']:yield ('p',f"历史人工复核：{DECISIONS.get(r['decision'],r['decision'])}；{r['note'] or '无说明'}。")
+ yield ('appendix_end','')
  yield ('h','四、快照及局限')
  yield ('p',f"初筛记录：{s['screen_id']}；人工复核序号：{s['review_revision']}；Agent任务：{s['run']['id'] if s['run'] else '未关联'}。")
  yield ('p','证据基于报告生成时的材料版本和原件哈希；模型未参与事实生成。后续材料或复核变化不会改写本报告。')
@@ -170,6 +188,8 @@ def redact_snapshot(value):
 def render_html(s,hash_):
  parts=[]
  for typ,text in sections(s):
+  if typ=='appendix_begin':parts.append('<details><summary>'+html.escape(text)+'</summary>');continue
+  if typ=='appendix_end':parts.append('</details>');continue
   tag={'title':'h1','h':'h2','sub':'h3','p':'p','e':'p'}[typ];line=html.escape(redact_identifiers(text))
   if typ=='e':
    match=re.search(r'\[([a-f0-9]{24})\]',text)
@@ -188,7 +208,7 @@ def render_pdf(s,hash_):
   'p':ParagraphStyle('body',fontName='ReportChinese',fontSize=9,leading=15,wordWrap='CJK',spaceAfter=5),
   'e':ParagraphStyle('evidence',fontName='ReportChinese',fontSize=8,leading=13,wordWrap='CJK',leftIndent=10,spaceAfter=5)}
  buf=io.BytesIO();doc=SimpleDocTemplate(buf,pagesize=A4,rightMargin=45,leftMargin=45,topMargin=48,bottomMargin=48,title='线索调查报告')
- story=[Paragraph(html.escape(redact_identifiers(text)).replace('\n','<br/>'),styles[typ]) for typ,text in sections(s)]
+ story=[Paragraph(html.escape(redact_identifiers(text)).replace('\n','<br/>'),styles.get(typ,styles['h'])) for typ,text in sections(s) if typ!='appendix_end']
  story.append(Spacer(1,10));story.append(Paragraph('快照 SHA-256：'+hash_,styles['e']))
  def footer(canvas,doc):
   canvas.setFont('ReportChinese',8);canvas.setFillColor(colors.HexColor('#77818d'));canvas.drawString(45,27,'线索辅助研判 · 需人工复核');canvas.drawRightString(A4[0]-45,27,str(doc.page))

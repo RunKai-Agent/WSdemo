@@ -24,7 +24,7 @@ async def record_test_cursor(request,call_next):
  return await call_next(request)
 def fake(run_id,instruction,context):
  store.reserve_model(run_id)
- if instruction.startswith('返回JSON'):
+ if '返回JSON：' in instruction:
   ids=context.get('support_evidence_ids',[])
   return {'claims':[{'text':'合成成员线索待核验','evidence_ids':[ids[0]]}] if ids else [],'missing':[]}
  if instruction.startswith('作为独立复核员'):return {'tool':'screen_management_members'}

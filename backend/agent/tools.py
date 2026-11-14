@@ -12,7 +12,10 @@ from backend.tools.entities import extract_links
 from backend.agent import store
 
 class Action(BaseModel):
- tool: Literal['inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents','request_materials','finish']
+ tool: Literal['list_evidence','inspect_observations','inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents','screen_deposit_sources','request_materials','finish']
+ hypothesis_id:str=Field(default='',max_length=100)
+ question:str=Field(default='',max_length=500)
+ offset:int=Field(default=0,ge=0,le=1000000)
  evidence_id: str=''
  file_a: str=''
  file_b: str=''
@@ -23,19 +26,35 @@ class Action(BaseModel):
 def validate_pair_sources(case_id,result):
  from backend.agent.graph import verify_id
  hashes={}
- if any(not verify_id(case_id,eid,hashes) for eid in result.get('evidence_ids',[])):
+ refs=set(result.get('evidence_ids',[]))
+ if result.get('evidence',{}).get('id'):refs.add(result['evidence']['id'])
+ for nested in result.get('results',[]):refs.update(nested.get('evidence_ids',[]))
+ for observation in result.get('observations',[]):refs.update(observation.get('evidence_ids',[]))
+ if any(not verify_id(case_id,eid,hashes) for eid in refs):
   result.update(status='error',metrics={},findings_candidates=[],evidence_ids=[],coverage={'complete':False},warnings=['原件或来源校验失败，请核对材料后重跑'])
+  result.pop('evidence',None);result.pop('observations',None);result.pop('results',None)
   if result.get('contract'):result['contract'].update(state='failed',label='计算失败',candidate_count=None,evidence_refs=[],coverage={'complete':False})
  return result
 
 def execute(run_id,action:Action):
  run=store.check_run(run_id);case_id=run['case_id'];revision=run['material_revision']
- args=action.model_dump(exclude={'reason','missing'});key=hashlib.sha256(json.dumps([revision,args],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+ args=action.model_dump(exclude={'reason','missing','hypothesis_id','question'});key=hashlib.sha256(json.dumps([revision,args],sort_keys=True,ensure_ascii=False).encode()).hexdigest()
  with db() as c:cached=c.execute('SELECT result_json FROM agent_tool_receipts WHERE run_id=? AND request_key=?',(run_id,key)).fetchone()
  if cached:
-  store.emit(run_id,'tool_cached',{'tool':action.tool,'request_key':key});result=json.loads(cached['result_json']);return validate_pair_sources(case_id,result) if action.tool in ('compare_documents','check_template_overlap','analyze_quote_pattern') else result
+  store.emit(run_id,'tool_cached',{'tool':action.tool,'request_key':key});result=json.loads(cached['result_json']);return validate_pair_sources(case_id,result)
  store.reserve_tool(run_id);started=time.monotonic();result={}
- if action.tool=='inspect_evidence':
+ if action.tool=='list_evidence':
+  from backend.agent.shared_screen import current_screen
+  shared=current_screen(case_id,revision)
+  from backend.agent.shared_screen import valid_case_sources
+  ids=sorted(set(valid_case_sources(case_id))|{eid for group in (shared or {}).get('results',[]) for eid in group.get('evidence_ids',[])})
+  result={'status':'ok' if shared else 'needs_input','evidence_ids':ids[action.offset:action.offset+20],'total':len(ids),'next_offset':action.offset+20 if action.offset+20<len(ids) else None}
+ elif action.tool=='inspect_observations':
+  from backend.agent.shared_screen import current_screen
+  shared=current_screen(case_id,revision)
+  values=(shared or {}).get('assessment',{}).get('observations',[])
+  result={'status':'ok' if shared else 'needs_input','observations':values[action.offset:action.offset+5],'offset':action.offset,'total':len(values),'next_offset':action.offset+5 if action.offset+5<len(values) else None}
+ elif action.tool=='inspect_evidence':
   if action.evidence_id.startswith(('business:','metadata:','s8platform:')):
    from backend.tools.business_screen import read_business_source
    from backend.tools.file_metadata import read_metadata_source
@@ -51,7 +70,7 @@ def execute(run_id,action:Action):
    from backend.agent.graph import verify_id
    if not verify_id(case_id,action.evidence_id,{}):result={'status':'error','reason':'原文来源已失效或原件被更改'}
    else:
-    r=dict(r);r['source_location']=json.loads(r['source_location']);r['excerpt_truncated']=len(r['excerpt'])>1600;r['excerpt']=redact_identifiers(r['excerpt'][:1600]);result={'status':'ok','evidence':r}
+    r=dict(r);r['source_location']=json.loads(r['source_location']);r['excerpt_truncated']=action.offset+1600<len(r['excerpt']);r['next_offset']=action.offset+1600 if r['excerpt_truncated'] else None;r['offset']=action.offset;r['excerpt']=redact_identifiers(r['excerpt'][action.offset:action.offset+1600]);result={'status':'ok','evidence':r}
  elif action.tool in {'compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities'}:
   got_revision,docs=load_case(case_id)
   if got_revision!=revision:raise InterruptedError('materials_changed')
@@ -65,26 +84,24 @@ def execute(run_id,action:Action):
     elif not a.get('lot_id') or a['lot_id']!=b.get('lot_id'):result={'status':'needs_input','tool':'analyze_quote_pattern','inputs':{'a':a['id'],'b':b['id']},'warnings':['报价材料标段未确认或不一致，未进行报价比较']}
     else:
      rows_a,wa=quote_rows(a);rows_b,wb=quote_rows(b);counter=quote_counterevidence(case_id);rows_a=apply_quote_counterevidence(rows_a,counter);rows_b=apply_quote_counterevidence(rows_b,counter);r=compare_quotes(rows_a,rows_b,revision,parties={'a':party(a),'b':party(b)});r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);result=r.model_dump()
+   elif not a.get('lot_id') or a['lot_id']!=b.get('lot_id'):result={'status':'needs_input','tool':action.tool,'inputs':{'a':a['id'],'b':b['id']},'warnings':['文本材料标段未确认或不一致，未进行跨范围比较']}
    elif a['role']!='bid' or b['role']!='bid':result={'status':'error','reason':'必须选择投标材料'}
    else:
     templates=[x for d in docs if d['role']=='tender_template' for x in d['blocks']]
     result=compare_documents(a['blocks'],b['blocks'],templates,revision).model_dump();result['inputs']={'a':a['id'],'b':b['id']}
   else:
    bids=[d for d in docs if d['role']=='bid'];result=extract_links(bids,revision).model_dump() if bids else {'status':'needs_input','reason':'缺少投标材料'}
- elif action.tool=='compare_file_metadata':
-  results=[r for r in screen_case(case_id)['results'] if r['tool']=='compare_file_metadata'];result=results[0] if results else {'status':'needs_input','warnings':['缺少可比较文件']}
- elif action.tool=='inspect_company_mentions':
-  results=[r for r in screen_case(case_id)['results'] if r['tool']=='inspect_company_mentions']
-  result=results[0] if results else {'status':'needs_input','warnings':['未确认主体名称']}
- elif action.tool in {'screen_bid_handlers','screen_management_members','inspect_mixed_documents'}:
-  results=[r for r in screen_case(case_id)['results'] if r['tool']==action.tool];result=results[0] if results else {'status':'needs_input'}
+ elif action.tool in {'compare_file_metadata','inspect_company_mentions','screen_bid_handlers','screen_management_members','inspect_mixed_documents','screen_deposit_sources','screen_history'}:
+  from backend.agent.shared_screen import read_tool
+  result=read_tool(case_id,revision,action.tool)
+  if result is None:
+   # A missing snapshot is explicit; single-result reads never launch an entire case.
+   result={'status':'needs_input','tool':action.tool,'warnings':['缺少有效初筛快照，请先完成规则初筛']}
  elif action.tool=='screen_participation':
   from backend.tools.business_screen import business_screen
   result=business_screen(case_id,revision)
- elif action.tool=='screen_history':
-  response=screen_case(case_id);results=[r for r in response['results'] if r['tool']=='screen_history'];result={'status':'ok' if results and all(r['status']=='ok' for r in results) else 'needs_input','results':results}
  else:result={'status':'error','reason':'工具未开放'}
- if action.tool in ('compare_documents','check_template_overlap','analyze_quote_pattern'):validate_pair_sources(case_id,result)
+ validate_pair_sources(case_id,result)
  from backend.s9.results import describe
  from backend.s9.jobs import snapshot
  with db() as contract_db:manifest=snapshot(contract_db,case_id)

@@ -60,7 +60,7 @@ def _load_case(case_id, file_ids=None):
    qb=c.execute('SELECT basis,revision FROM quote_basis_history WHERE file_id=? ORDER BY id DESC LIMIT 1',(r['id'],)).fetchone()
    d['quote_basis']=qb['basis'] if qb else '';d['quote_basis_revision']=qb['revision'] if qb else None
    d['quote_reviews']=[dict(q) for q in c.execute('SELECT row_id,revision,status,payload_json FROM ocr_quote_reviews WHERE case_id=? AND file_id=? AND revision<=? AND revision=(SELECT MAX(q2.revision) FROM ocr_quote_reviews q2 WHERE q2.case_id=? AND q2.file_id=? AND q2.row_id=ocr_quote_reviews.row_id AND q2.revision<=?)',(case_id,r['id'],revision,case_id,r['id'],revision))]
-   if r['blocks_json'] is not None and r['role'] in ('tender_template','bid','quote','history'):
+   if r['blocks_json'] is not None and r['role'] in ('tender_template','bid','quote','history','supplement'):
     block_values=json.loads(r['blocks_json']);cell_values=json.loads(r['cells_json'])
     d['parse_limit_exceeded']=len(block_values)>1000 or len(cell_values)>10000
     if d['parse_limit_exceeded']:
@@ -153,7 +153,7 @@ def cached_result(tool,arguments,revision,context=None):
  functions={'compare_documents':compare_documents,'analyze_quote_pattern':compare_quotes,'extract_and_link_entities':extract_links,'screen_history':screen_history}
  from backend.tools.pricing import rule_config
  config=rule_config() if tool=='analyze_quote_pattern' else None
- key=hashlib.sha256(json.dumps(['p7-cache-v10-s9-exact-catalogs',tool,config,arguments,context],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+ key=hashlib.sha256(json.dumps([('p7-cache-v11-history-patterns' if tool=='screen_history' else 'p7-cache-v10-s9-exact-catalogs'),tool,config,arguments,context],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
  with db() as c:row=c.execute('SELECT result_json FROM deterministic_cache WHERE cache_key=?',(key,)).fetchone()
  if row:
   result=ToolResult.model_validate(json.loads(row['result_json']));result.material_revision=revision;return result
@@ -244,13 +244,15 @@ def assemble_screen(case_id, text_results=None):
   try:r=cached_result('screen_history',[path.read_text(encoding='utf-8-sig')],revision)
   except UnicodeError:r=ToolResult(status='error',tool='screen_history',warnings=['历史文件不是UTF-8'])
   r.inputs={'file_id':fid}
-  flagged={f['project_id'] for f in r.findings_candidates}
+  flagged={pid for f in r.findings_candidates for pid in f.get('project_ids',[f['project_id']])}
   project_column=next((c['column'] for c in d['cells'] if c['row']==1 and c['raw'].strip()=='project_id'),None)
   flagged_rows={c['row'] for c in d['cells'] if c['column']==project_column and c['raw'].strip() in flagged}
   r.evidence_ids=[c['source'] for c in d['cells'] if c['row'] in flagged_rows]
   for finding in r.findings_candidates:
-   rows={c['row'] for c in d['cells'] if c['column']==project_column and c['raw'].strip()==finding['project_id']}
+   rows={c['row'] for c in d['cells'] if c['column']==project_column and c['raw'].strip() in finding.get('project_ids',[finding['project_id']])}
    finding['evidence_ids']=[c['source'] for c in d['cells'] if c['row'] in rows]
+   bidder_column=next((c['column'] for c in d['cells'] if c['row']==1 and c['raw'].strip()=='bidder_id'),None)
+   finding.setdefault('subjects',sorted({c['raw'].strip() for c in d['cells'] if c['row'] in rows and c['column']==bidder_column}))
   results.append(r.model_dump())
  from backend.tools.s8_identity import records_for_case,screen_people,extract_people
  from backend.tools.s8_mixed import inspect_mixed_documents
@@ -268,6 +270,9 @@ def assemble_screen(case_id, text_results=None):
  mixed=inspect_mixed_documents(verified_bids,scoped_names,revision,require_lot=True,identifiers=scoped_identifiers).model_dump()
  if any(item.get('origin')=='automatic' for items in scoped_names.values() for item in items):mixed['warnings'].append('部分主体名称来自自动提取，需核对原文')
  results.append(mixed)
+ from backend.tools.deposits import screen as screen_deposits
+ deposit=screen_deposits(verified_bids,revision)
+ if deposit['status']!='needs_input' or deposit['exclusions']:results.append(deposit)
  from backend.tools.business_screen import business_screen
  business=business_screen(case_id,revision)
  if business['inputs'] or business['status']!='needs_input':results.append(business)
@@ -280,7 +285,10 @@ def assemble_screen(case_id, text_results=None):
  for result in results:
   result['material_revision']=revision
   result['evidence_summaries']=[{'id':eid,'label':labels.get(eid,'业务记录' if eid.startswith('business:') else '来源')} for eid in result.get('evidence_ids',[])[:20]]
- return {'case_id':case_id,'material_revision':revision,'results':results,'warnings':warnings,'notice':'结果是待人工核查线索，不构成串通认定'}
+ from backend.tools.procurement_scope import detect
+ context=detect(docs)
+ if any(not verify_id(case_id,eid,verified_hashes) for eid in context['evidence_ids']):context={'regime':'unknown','method':'unknown','evidence_ids':[],'origin':'invalid_source','legal_finding':False}
+ return {'procurement_context':context,'case_id':case_id,'material_revision':revision,'results':results,'warnings':warnings,'notice':'结果是待人工核查线索，不构成串通认定'}
 
 
 def screen_case(case_id):

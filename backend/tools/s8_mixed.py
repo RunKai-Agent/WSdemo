@@ -32,7 +32,7 @@ def inspect_mixed_documents(documents,names,revision=0,require_lot=False,identif
      for identity in entries:
       if require_lot and identity.get('lot_id')!=document.get('lot_id'):continue
       if code!=identity.get('identifier'):continue
-      item={'owner_bidder_id':owner,'mentioned_bidder_id':bidder,'field':'统一社会信用代码','source':block['source'],'location':block.get('location',{}),'evidence_ids':list(dict.fromkeys([block['source'],identity['evidence_id']]+([identity['label_evidence_id']] if identity.get('label_evidence_id') else [])+([block['additional_source']] if block.get('additional_source') else []))),'interpretation':'其他投标人的已确认统一社会信用代码出现在主体字段，疑似混装，待复核'}
+      item={'lot_id':document.get('lot_id',''),'owner_bidder_id':owner,'mentioned_bidder_id':bidder,'field':'统一社会信用代码','source':block['source'],'location':block.get('location',{}),'evidence_ids':list(dict.fromkeys([block['source'],identity['evidence_id']]+([identity['label_evidence_id']] if identity.get('label_evidence_id') else [])+([block['additional_source']] if block.get('additional_source') else []))),'interpretation':'其他投标人的已确认统一社会信用代码出现在主体字段，疑似混装，待复核'}
       owner_codes={x.get('identifier') for x in identifiers.get(owner,[])}
       if code in owner_codes or any(word in contextual_text for word in CONTEXT):
        item['interpretation']='代码归属或引用语境待人工核验';item['evidence_ids']=list(dict.fromkeys(item['evidence_ids']+[b['source'] for b in previous if any(word in b.get('text','') for word in CONTEXT)]));exclusions.append(item)
@@ -46,7 +46,7 @@ def inspect_mixed_documents(documents,names,revision=0,require_lot=False,identif
       if require_lot and identity.get('lot_id')!=document.get('lot_id'):continue
       name=identity.get('name','')
       if not name or value.strip()!=name:continue
-      item={'owner_bidder_id':owner,'mentioned_bidder_id':bidder,'field':field,'name':name,'source':block['source'],'location':block.get('location',{}),'evidence_ids':list(dict.fromkeys([block['source'],identity['evidence_id']]+([identity['label_evidence_id']] if identity.get('label_evidence_id') else [])+([block['additional_source']] if block.get('additional_source') else []))), 'interpretation':'疑似文件混装，需结合附件归属人工复核'}
+      item={'lot_id':document.get('lot_id',''),'owner_bidder_id':owner,'mentioned_bidder_id':bidder,'field':field,'name':name,'source':block['source'],'location':block.get('location',{}),'evidence_ids':list(dict.fromkeys([block['source'],identity['evidence_id']]+([identity['label_evidence_id']] if identity.get('label_evidence_id') else [])+([block['additional_source']] if block.get('additional_source') else []))), 'interpretation':'疑似文件混装，需结合附件归属人工复核'}
       own_names={x.get('name','') for x in names.get(owner,[])}
       if name in own_names or any(word in contextual_text for word in CONTEXT):
        item['interpretation']='存在可能合理引用的语境，需人工核验';item['evidence_ids']=list(dict.fromkeys(item['evidence_ids']+[b['source'] for b in previous if any(word in b.get('text','') for word in CONTEXT)]));exclusions.append(item)

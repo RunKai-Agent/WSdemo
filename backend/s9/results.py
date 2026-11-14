@@ -55,6 +55,10 @@ def finish(result,manifest,progress):
  for item in content.values():
   spans=directory.content_sources(full_text(item,objects,normalized=True));item['sources']=sorted({s['source'] for s in spans});item['source_spans']=spans
  result['text_content_groups']=list(content.values())
+ from backend.tools.business_assessment import assess
+ from backend.agent.graph import verify_id
+ hashes={}
+ result['assessment']=assess(result,lambda eid:verify_id(result['case_id'],eid,hashes))
  # Delivery identity is content-addressed, keeping resumed/fresh result JSON equal.
  result.pop('snapshot_key',None);result['snapshot_key']=digest(result)
  return result

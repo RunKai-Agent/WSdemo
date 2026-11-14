@@ -13,11 +13,22 @@ class Resume(BaseModel):
 
 def public(run):
  if not run:raise HTTPException(404,'调查不存在')
- return {k:run[k] for k in ('id','case_id','material_revision','status','model_calls','tool_calls','input_tokens','output_tokens','error_code','created_at','updated_at','parent_run_id')} | {'final':json.loads(run['final_json']) if run.get('final_json') else None}
+ from backend.s9.jobs import rules_key
+ bound=json.loads(run.get('screen_json') or '{}').get('input_rules_key')
+ with db() as c:current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(run['case_id'],)).fetchone()
+ stale=not current or current[0]!=run['material_revision'] or bool(bound and bound!=rules_key())
+ return {k:run[k] for k in ('id','case_id','material_revision','status','model_calls','tool_calls','input_tokens','output_tokens','error_code','created_at','updated_at','parent_run_id')} | {'stale':stale,'final':json.loads(run['final_json']) if run.get('final_json') else None}
+
+class InvestigationRequest(BaseModel):
+ focus:str=Field(default='',max_length=500)
+ evidence_ids:list[str]=Field(default_factory=list,max_length=20)
 
 @router.post('/api/cases/{case_id}/runs',status_code=202)
-def start(case_id:str):
- try:rid=store.create(case_id)
+def start(case_id:str,body:InvestigationRequest|None=None):
+ body=body or InvestigationRequest()
+ from backend.agent.graph import verify_id
+ if any(not verify_id(case_id,eid,{}) for eid in body.evidence_ids):raise HTTPException(422,'指定证据无效或不属于本项目')
+ try:rid=store.create(case_id,body.focus,body.evidence_ids)
  except LookupError:raise HTTPException(404,'项目不存在')
  except sqlite3.IntegrityError:raise HTTPException(409,'当前项目已有未结束的调查')
  submit(rid);return {'run_id':rid,'status':'queued'}

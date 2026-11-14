@@ -26,7 +26,7 @@ class MetadataApiTests(P2ApiTests):
   import backend.agent.graph as graph
   rid=store.create(cid);script=[{'tool':'inspect_evidence','evidence_id':eid},{'tool':'finish'},{'tool':'compare_file_metadata'},{'claims':[{'text':'文件声明元数据一致需复核','evidence_ids':[eid]}],'missing':[]}]
   with patch.dict('os.environ',{'OPENAI_API_KEY':'synthetic-test'}),patch.object(graph,'call_json',side_effect=script):result=graph.run_graph(rid)
-  self.assertTrue(result['final']['counterchecked']);self.assertEqual(store.run_row(rid)['status'],'completed')
+  self.assertTrue(result['final']['counter_tools_completed']);self.assertEqual(store.run_row(rid)['status'],'partial')
   report=self.client.post(f'/api/cases/{cid}/reports',json={'synthetic':True});self.assertEqual(report.status_code,201,report.text)
   (self.root/'data'/ids[0]).unlink();self.assertEqual(self.client.post(f'/api/cases/{cid}/reports',json={'synthetic':True}).status_code,409)
 

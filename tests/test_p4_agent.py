@@ -25,7 +25,7 @@ class AgentTests(P3ApiTests):
   a,b,eid=self.seed();rid=store.create(self.cid)
   script=[{'tool':'inspect_evidence','evidence_id':eid,'reason':'核对原文'},{'tool':'finish'}, {'tool':'check_template_overlap','file_a':a,'file_b':b,'reason':'检查模板'}, {'claims':[{'text':'存在需要复核的相同片段','evidence_ids':[eid]}],'missing':[]}]
   with patch.object(graph,'call_json',side_effect=script):result=graph.run_graph(rid)
-  self.assertEqual(store.run_row(rid)['status'],'completed');self.assertTrue(result['final']['counterchecked'])
+  self.assertEqual(store.run_row(rid)['status'],'partial');self.assertTrue(result['final']['counter_tools_completed'])
   with database.db() as c:
    events=[r['type'] for r in c.execute('SELECT type FROM agent_events WHERE run_id=?',(rid,))]
   self.assertIn('tool_result',events);self.assertIn('counterchecked',events)
@@ -35,7 +35,7 @@ class AgentTests(P3ApiTests):
   self.assertTrue(first.get('__interrupt__'))
   script=[{'tool':'finish'}, {'tool':'check_template_overlap','file_a':a,'file_b':b}, {'claims':[{'text':'待复核','evidence_ids':[eid]}],'missing':[]}]
   with patch.object(graph,'call_json',side_effect=script):second=graph.run_graph(rid,resume={'note':'模板已确认'})
-  self.assertTrue(second['final']['counterchecked'])
+  self.assertTrue(second['final']['counter_tools_completed'])
  def test_tool_receipts_are_idempotent(self):
   _,_,eid=self.seed();rid=store.create(self.cid);action=Action(tool='inspect_evidence',evidence_id=eid)
   first=execute(rid,action);second=execute(rid,Action(tool='inspect_evidence',evidence_id=eid,reason='不同文字但参数相同'))
@@ -94,7 +94,7 @@ class AgentTests(P3ApiTests):
  def test_two_tool_failures_stop_as_partial(self):
   a,b,_=self.seed();rid=store.create(self.cid)
   action={'tool':'check_template_overlap','file_a':a,'file_b':b}
-  with patch.object(graph,'call_json',side_effect=[action,action]),patch.object(graph,'execute',return_value={'status':'error','reason':'synthetic failure'}):
+  with patch.object(graph,'call_json',side_effect=[action,{'tool':'inspect_evidence','evidence_id':_}]),patch.object(graph,'execute',return_value={'status':'error','reason':'synthetic failure'}):
    graph.run_graph(rid)
   self.assertEqual(store.run_row(rid)['status'],'partial')
   self.assertEqual(store.run_row(rid)['error_code'],'tool_failures')
@@ -102,7 +102,7 @@ class AgentTests(P3ApiTests):
   a,b,eid=self.seed();rid=store.create(self.cid)
   script=[{'tool':'finish'},{'tool':'check_template_overlap','file_a':a,'file_b':b},{'claims':[{'text':'待复核','evidence_ids':[eid]}],'missing':[]}]
   with patch.object(graph,'call_json',side_effect=script):result=graph.run_graph(rid,recover=True)
-  self.assertEqual(store.run_row(rid)['status'],'completed');self.assertTrue(result['final']['counterchecked'])
+  self.assertEqual(store.run_row(rid)['status'],'partial');self.assertTrue(result['final']['counter_tools_completed'])
 
  def test_api_single_active_run_and_cancel(self):
   with patch('backend.api.agent.submit') as submit:

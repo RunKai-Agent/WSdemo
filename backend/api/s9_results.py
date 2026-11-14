@@ -44,3 +44,15 @@ def review_content(case_id:str,key:str,group_id:str,body:Review,reference:str=''
   return {'id':rid,'version_id':version[0],'decision':body.decision}
  except LookupError as e:raise HTTPException(404,str(e))
  except ValueError as e:raise HTTPException(409,str(e))
+
+@router.get('/api/cases/{case_id}/assessment/observations')
+def assessment_observations(case_id:str,offset:int=0,limit:int=20):
+ if offset<0 or not 1<=limit<=50:raise HTTPException(422,'分页范围无效')
+ from backend.api.p3 import latest_screen
+ latest=latest_screen(case_id);result=latest.get('result') or {};assessment=result.get('assessment')
+ if not assessment:raise HTTPException(409,'尚无业务快照，请重新规则初筛')
+ values=assessment['observations'];items=values[offset:offset+limit]
+ from backend.agent.graph import verify_id
+ hashes={}
+ if any(not verify_id(case_id,eid,hashes) for obs in items for eid in obs['evidence_ids']):raise HTTPException(409,'原文来源失效')
+ return {'version':assessment['version'],'material_revision':result['material_revision'],'snapshot_key':result.get('snapshot_key'),'stale':latest['stale'],'items':items,'total':len(values),'next_offset':offset+limit if offset+limit<len(values) else None}
