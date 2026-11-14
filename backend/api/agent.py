@@ -17,7 +17,10 @@ def public(run):
  bound=json.loads(run.get('screen_json') or '{}').get('input_rules_key')
  with db() as c:current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(run['case_id'],)).fetchone()
  stale=not current or current[0]!=run['material_revision'] or bool(bound and bound!=rules_key())
- return {k:run[k] for k in ('id','case_id','material_revision','status','model_calls','tool_calls','input_tokens','output_tokens','error_code','created_at','updated_at','parent_run_id')} | {'stale':stale,'final':json.loads(run['final_json']) if run.get('final_json') else None}
+ with db() as c:tasks=[json.loads(r[0]) for r in c.execute('SELECT payload_json FROM agent_task_queue WHERE run_id=? ORDER BY ordinal',(run['id'],))]
+ progress={'total':len(tasks),'completed':sum(t['status'] in ('supported','explained') for t in tasks),'waiting':sum(t['status']=='needs_materials' for t in tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in tasks]}
+ label='调查未启动' if run['status'] in ('failed','partial') and not run['model_calls'] and not run['tool_calls'] else '调查执行失败' if run['status']=='failed' else None
+ return {k:run[k] for k in ('id','case_id','material_revision','status','model_calls','tool_calls','input_tokens','output_tokens','error_code','created_at','updated_at','parent_run_id','cancel_requested')} | {'stale':stale,'display_status':label,'progress':progress,'final':json.loads(run['final_json']) if run.get('final_json') else None}
 
 class InvestigationRequest(BaseModel):
  focus:str=Field(default='',max_length=500)
@@ -48,20 +51,32 @@ def tool_receipt(run_id:str,request_key:str):
  if not row:raise HTTPException(404,'工具记录不存在')
  return {'tool':row['tool_name'],'arguments':json.loads(row['args_json']) if row['args_json'] else {},'result':json.loads(row['result_json'])}
 
+@router.get('/api/runs/{run_id}/models/{request_key}')
+def model_receipt(run_id:str,request_key:str):
+ with db() as c:r=c.execute('SELECT phase,model,context_json,instruction,response_json,error_code,input_tokens,output_tokens FROM agent_model_receipts WHERE run_id=? AND request_key=?',(run_id,request_key)).fetchone()
+ if not r:raise HTTPException(404,'模型请求记录不存在')
+ return {'phase':r['phase'],'model':r['model'],'context':json.loads(r['context_json']),'instruction':r['instruction'],'response':json.loads(r['response_json']) if r['response_json'] else None,'error_code':r['error_code'],'input_tokens':r['input_tokens'],'output_tokens':r['output_tokens']}
+
 @router.post('/api/runs/{run_id}/resume',status_code=202)
 def resume(run_id:str,body:Resume):
  row=store.run_row(run_id)
  if not row:raise HTTPException(404,'调查不存在')
- if row['status'] not in ('waiting_input','recoverable'):raise HTTPException(409,'当前状态不可恢复')
- try:store.check_run(run_id)
+ if row['status'] not in ('waiting_input','recoverable','failed','cancelled') and not (row['status']=='partial' and row['error_code'] in ('materials_changed','rules_changed')):raise HTTPException(409,'当前状态不可恢复')
+ try:store.check_run(run_id,ignore_cancel=row['status']=='cancelled')
  except InterruptedError:
-  store.update(run_id,status='partial',error_code='materials_changed');store.emit(run_id,'partial',{'reason':'materials_changed'})
-  raise HTTPException(409,'材料版本已变化，请发起新调查')
+  with db() as c:request=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='investigation_request' ORDER BY seq DESC LIMIT 1",(run_id,)).fetchone()
+  focus=json.loads(request[0]) if request else {}
+  store.update(run_id,status='failed',error_code='materials_changed')
+  from backend.agent.graph import verify_id
+  refs=[eid for eid in focus.get('evidence_ids',[]) if verify_id(row['case_id'],eid,{})]
+  rid=store.create(row['case_id'],focus.get('focus',''),refs);submit(rid)
+  return {'run_id':rid,'status':'queued','previous_run_id':run_id}
  # Claim the run before submitting so duplicate clicks cannot enqueue it twice.
  with db() as c:
-  changed=c.execute("UPDATE agent_runs SET status='queued' WHERE id=? AND status=?",(run_id,row['status'])).rowcount
+  if c.execute("SELECT 1 FROM agent_runs WHERE case_id=? AND id<>? AND status IN ('queued','running','waiting_input','recoverable')",(row['case_id'],run_id)).fetchone():raise HTTPException(409,'当前项目已有其他未结束的调查')
+  changed=c.execute("UPDATE agent_runs SET status='queued',error_code=NULL,cancel_requested=0 WHERE id=? AND status=?",(run_id,row['status'])).rowcount
   if not changed:raise HTTPException(409,'调查已在恢复')
- submit(run_id,resume={'note':body.note} if row['status']=='waiting_input' else None,recover=row['status']=='recoverable')
+ submit(run_id,resume={'note':body.note} if row['status'] in ('waiting_input','cancelled') else None,recover=row['status'] in ('recoverable','failed','cancelled'))
  return {'run_id':run_id,'status':'queued'}
 
 @router.post('/api/runs/{run_id}/cancel')

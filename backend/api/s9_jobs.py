@@ -24,7 +24,10 @@ def status(case_id:str,job_id:str):return invoke(jobs.get,case_id,job_id)
 def result(case_id:str,job_id:str):
  row=invoke(jobs.get,case_id,job_id,include_result=True)
  if not row['result_available']:raise HTTPException(409,'任务未完成或材料已变化')
- return row['result']
+ result=row['result']
+ from backend.tools.operator_details import present
+ if result.get('assessment'):result['presentation']=present(result)
+ return result
 
 @router.post('/api/cases/{case_id}/screen/jobs/{job_id}/cancel')
 def cancel(case_id:str,job_id:str):return invoke(jobs.cancel,case_id,job_id)

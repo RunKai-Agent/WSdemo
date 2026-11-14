@@ -42,11 +42,15 @@ class ApiTests(unittest.TestCase):
   files=[('files',('a.txt',b'alpha text','text/plain')),('files',('b.txt',b'beta text','text/plain'))]
   self.assertEqual(self.client.post('/api/cases/'+cid+'/files',files=files).status_code,200)
   f={'kind':'text','title':'示例','detail':'示例','evidence':[{'file_id':'a','location':'1','excerpt':'文本'}]}
-  with patch('backend.api.routes.graph') as graph:
-   graph.invoke.return_value={'findings':[f],'trace':[]}
-   self.assertEqual(self.client.post('/api/cases/'+cid+'/run').status_code,200)
+  from backend.agent import store
+  from backend.db.findings import persist_findings
+  store.initialize_agent()
+  with database.db() as c:persist_findings(c,cid,'historical',[f])
+  with patch('backend.api.agent.submit') as submit:
+   r=self.client.post('/api/cases/'+cid+'/run');self.assertEqual(r.status_code,202);submit.assert_called_once()
    first=self.client.get('/api/cases/'+cid).json()['findings'][0]
    self.client.patch('/api/findings/'+first['id'],json={'status':'已确认'})
-   self.assertEqual(self.client.post('/api/cases/'+cid+'/run').status_code,200)
+   store.update(r.json()['run_id'],status='completed')
+   self.assertEqual(self.client.post('/api/cases/'+cid+'/run').status_code,202)
    second=self.client.get('/api/cases/'+cid).json()['findings'][0]
    self.assertEqual(first['id'],second['id']);self.assertEqual(second['status'],'已确认')

@@ -7,12 +7,12 @@ from backend.agent.claim_validation import source_text
 class Quote(BaseModel):
  model_config=ConfigDict(extra='forbid')
  evidence_id:str
- quote:str=Field(min_length=3,max_length=1500)
+ quote:str=Field(min_length=1)
 class Outcome(BaseModel):
  model_config=ConfigDict(extra='forbid')
  hypothesis_id:str
  status:Literal['supported','explained','needs_materials','incomplete']
- reason:str=Field(min_length=1,max_length=500)
+ reason:str=Field(min_length=1)
  facts:list[Quote]=Field(default_factory=list)
  normal_checks:list[Quote]=Field(default_factory=list)
  remaining:list[str]=Field(default_factory=list)
@@ -27,7 +27,7 @@ def close(case_id,tasks,outcomes,allowed,semantic_review=None):
  for task in tasks:
   out=indexed.get(task['id'])
   if out is None:
-   completed.append(settle(task,'incomplete','本次预算内尚未完成该疑点',unresolved=task['unresolved']));continue
+   completed.append(settle(task,'incomplete','该调查项尚未完成',unresolved=task['unresolved']));continue
   for q in out.facts+out.normal_checks:
    if q.evidence_id not in allowed or q.quote not in source_text(case_id,q.evidence_id):raise ValueError('unsupported_claim_content')
   state=out.status

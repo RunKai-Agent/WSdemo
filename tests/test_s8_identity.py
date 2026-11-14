@@ -49,3 +49,12 @@ class IdentityTests(unittest.TestCase):
   from backend.tools.s8_identity import extract_people
   docs=[{'case_id':'C','lot_id':'L','bidder_id':'A','blocks':[],'cells':[{'sheet':'S','row':1,'column':1,'raw':'受托单位','source':'h'},{'sheet':'S','row':1,'column':2,'raw':'合成代理有限公司','source':'v'}]}]
   record=extract_people(docs)[0];self.assertEqual(record['subject_type'],'organization');self.assertEqual(record['additional_sources'],['h'])
+ def test_verified_national_id_does_not_require_same_issuer(self):
+  a=person('A',identifier_type='身份证',identifier_value='110101199001011237',issuer='')
+  b=person('B',identifier_type='居民身份证',identifier_value='110101199001011237',issuer='另一签发机关')
+  self.assertEqual(identity_relation(a,b),'identifier_match')
+  b['verification_status']='unverified';self.assertEqual(identity_relation(a,b),'name_match_needs_review')
+ def test_personal_id_does_not_establish_organization_identity(self):
+  a=person('A',name='甲公司',subject_type='organization',identifier_type='身份证',identifier_value='110101199001011237',issuer='公安机关')
+  b=person('B',name='乙公司',subject_type='organization',identifier_type='身份证',identifier_value='110101199001011237',issuer='公安机关')
+  self.assertEqual(identity_relation(a,b),'unknown')

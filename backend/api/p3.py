@@ -45,16 +45,20 @@ def latest_screen(case_id:str):
  from backend.agent.assessment_updates import latest as latest_assessment
  investigated=latest_assessment(case_id,result['material_revision'],result.get('snapshot_key'))
  if investigated:result['assessment']=investigated
+ from backend.tools.operator_details import present
+ if result.get('assessment'):result['presentation']=present(result)
  return {'result':result,'stale':not rev or result['material_revision']!=rev['revision'] or bool((result.get('input_rules_key') or (publication['rules_key'] if publication else None)) and (result.get('input_rules_key') or publication['rules_key'])!=rules_key())}
 
 @router.get('/api/cases/{case_id}/evidence/{evidence_id}')
 def get_evidence(case_id:str,evidence_id:str):
  import json
- if evidence_id.startswith(('business:','metadata:','s8platform:')):
+ if evidence_id.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
   from backend.tools.business_screen import read_business_source
   from backend.tools.file_metadata import read_metadata_source
   from backend.api.s8_platform import read_s8_platform_source
-  source=read_business_source(case_id,evidence_id) or read_metadata_source(case_id,evidence_id) or read_s8_platform_source(case_id,evidence_id)
+  from backend.tools.annotation_sources import read as read_annotation
+  from backend.tools.calculation_sources import read as read_calculation
+  source=read_calculation(case_id,evidence_id) or read_annotation(case_id,evidence_id) or read_business_source(case_id,evidence_id) or read_metadata_source(case_id,evidence_id) or read_s8_platform_source(case_id,evidence_id)
   if not source:raise HTTPException(404,'业务来源不存在')
   return source
  with db() as c:r=c.execute('SELECT id,file_id,source_location,excerpt,content_hash FROM evidence_records WHERE id=? AND case_id=?',(evidence_id,case_id)).fetchone()

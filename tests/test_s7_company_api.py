@@ -1,3 +1,4 @@
+from agent_component_fixture import component_model
 from unittest.mock import patch
 from tests.test_p2_api import P2ApiTests
 
@@ -27,6 +28,6 @@ class CompanyApiTests(P2ApiTests):
   import backend.agent.graph as graph
   run=store.create(cid);eid=group['findings_candidates'][0]['evidence_ids'][0]
   script=[{'tool':'inspect_evidence','evidence_id':eid},{'tool':'finish'},{'tool':'inspect_company_mentions'},{'claims':[{'text':'名称引用需要人工复核','evidence_ids':[eid]}],'missing':[]}]
-  with patch.dict('os.environ',{'OPENAI_API_KEY':'synthetic-test'}),patch.object(graph,'call_json',side_effect=script):result=graph.run_graph(run)
-  self.assertTrue(result['final']['counter_tools_completed']);self.assertEqual(store.run_row(run)['status'],'partial')
+  with patch.dict('os.environ',{'OPENAI_API_KEY':'synthetic-test'}),patch.object(graph,'call_json',side_effect=component_model):result=graph.run_graph(run)
+  self.assertTrue(result['final']['counter_tools_completed']);self.assertEqual(store.run_row(run)['status'],'completed')
 

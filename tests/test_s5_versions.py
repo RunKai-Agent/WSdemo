@@ -1,3 +1,4 @@
+from agent_component_fixture import component_model
 from tests.test_s1_events import BusinessEventTests
 from backend.agent.store import initialize_agent,create,run_row
 
@@ -53,10 +54,10 @@ class S5VersionTests(BusinessEventTests):
    with patch.object(graph,'call_json',side_effect=first_script):first=graph.run_graph(mocked)
    self.assertTrue(first.get('__interrupt__'))
    second_script=[{'tool':'finish'},{'tool':'screen_participation'},{'claims':[{'text':'高价候选需核验','evidence_ids':[event_id]}],'missing':['未接入历史记录']}]
-   with patch.object(graph,'call_json',side_effect=second_script):second=graph.run_graph(mocked,resume={'note':'基准已复核'})
-   self.assertTrue(second['final']['counter_tools_completed']);self.assertEqual(run_row(mocked)['status'],'partial')
+   with patch.object(graph,'call_json',side_effect=component_model):second=graph.run_graph(mocked,resume={'note':'基准已复核'})
+   self.assertTrue(second['final']['counter_tools_completed']);self.assertEqual(run_row(mocked)['status'],'completed')
   run=mocked
-  added=self.client.post(self.url,json={**self.event,'external_event_id':'x2'});self.assertEqual(added.status_code,200,added.text);self.assertEqual(run_row(run)['status'],'partial');self.assertEqual(self.client.get(f'/api/reports/{report_id}/pdf').content,old_pdf)
+  added=self.client.post(self.url,json={**self.event,'external_event_id':'x2'});self.assertEqual(added.status_code,200,added.text);self.assertTrue(self.client.get('/api/runs/'+run).json()['stale']);self.assertEqual(self.client.get(f'/api/reports/{report_id}/pdf').content,old_pdf)
   with db() as conn:conn.execute("UPDATE business_events SET event_json='{}' WHERE id=?",(inserted.json()['event_id'],))
   self.assertFalse(verify_id(self.case,event_id))
 

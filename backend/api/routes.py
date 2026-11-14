@@ -8,7 +8,6 @@ from openpyxl import load_workbook
 from backend.config import ROOT
 from backend.db import db
 from backend.db.findings import persist_findings
-from backend.agent.legacy_graph import graph
 from backend.ingestion.structured import parse_structured
 
 router = APIRouter()
@@ -20,7 +19,8 @@ def health():
   with db() as c: c.execute('SELECT 1').fetchone()
   from backend.tools.assessment_contract import VERSION as business_version
   from backend.s9.results import VERSION as result_version
-  return {'business_contract':business_version,'result_contract':result_version,'status':'ok','database':'ok','model':'configured' if os.getenv('OPENAI_API_KEY') else 'not_configured'}
+  from backend.tools.screen_presentation import VERSION as summary_version
+  return {'agent_engine_contract':'agent-queue-v3','operator_flow_contract':'operator-flow-v1','screen_summary_contract':summary_version,'business_contract':business_version,'result_contract':result_version,'status':'ok','database':'ok','model':'configured' if os.getenv('OPENAI_API_KEY') else 'not_configured'}
  except Exception:
   raise HTTPException(503,'数据库不可用')
 
@@ -219,18 +219,11 @@ def image_preview(fid:str):
   return Response(content=buf.getvalue(),media_type='image/png',headers={'Cache-Control':'no-store'})
  except ValueError:raise HTTPException(422,'图片无法解码')
 
-@router.post('/api/cases/{case_id}/run')
+@router.post('/api/cases/{case_id}/run',status_code=202)
 def run(case_id:str):
- with db() as c:files=[dict(x) for x in c.execute('SELECT * FROM files WHERE case_id=?',(case_id,))]
- if len(files)<2:raise HTTPException(400,'请至少上传两个文件')
- try:result=graph.invoke({'case_id':case_id,'files':files})
- except Exception:raise HTTPException(502,'模型调用或分析失败，请检查服务配置与网络')
- status='Agent 已研判' if result.get('decision') else ('无相似线索' if os.getenv('OPENAI_API_KEY') else '规则分析完成，未配置模型')
- run_id=uuid.uuid4().hex[:12]
- with db() as c:
-  c.execute('INSERT INTO runs VALUES(?,?,?,?,?)',(run_id,case_id,status,json.dumps(result['trace'],ensure_ascii=False),datetime.now(timezone.utc).isoformat()))
-  persist_findings(c,case_id,run_id,result['findings'])
- return {'status':status,'count':len(result['findings'])}
+ # Historical clients enter the same persistent queue as the current UI.
+ from backend.api.agent import start
+ return start(case_id)
 @router.patch('/api/findings/{fid}')
 def review(fid:str,payload:dict):
  status=payload.get('status')

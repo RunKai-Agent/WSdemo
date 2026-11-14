@@ -3,6 +3,9 @@ import re
 from itertools import combinations
 from .contracts import ToolResult
 
+VERSION='s8-identity-v3-linked-authorization'
+NATIONAL_ID_TYPES={'身份证','居民身份证','national_id'}
+
 MANAGEMENT_ROLES={'project_manager','project_lead','technical_lead','safety_officer','construction_officer','quality_officer','other_labeled'}
 HANDLER_ROLES={'authorization_agent','bid_handler'}
 
@@ -25,7 +28,9 @@ def identity_relation(a,b):
  """Return a conservative relation; only explicitly verified comparable IDs match."""
  if (a.get('source_type')=='platform_event' and b.get('source_type')=='platform_event' and a.get('source_system')==b.get('source_system') and a.get('synthetic')==b.get('synthetic') and a.get('subject_id') and a['subject_id']==b.get('subject_id') and a.get('subject_type')==b.get('subject_type')):return 'platform_subject_match'
  if a.get('name','').strip()!=b.get('name','').strip() and not (a.get('identifier_value') and b.get('identifier_value')):return 'unknown'
- comparable=all(a.get(k) and b.get(k) and a[k]==b[k] for k in ('identifier_type','issuer'))
+ national=a.get('identifier_type') in NATIONAL_ID_TYPES and b.get('identifier_type') in NATIONAL_ID_TYPES
+ comparable=national or all(a.get(k) and b.get(k) and a[k]==b[k] for k in ('identifier_type','issuer'))
+ if national and 'organization' in (a.get('subject_type'),b.get('subject_type')):comparable=False
  verified=a.get('verification_status')=='confirmed' and b.get('verification_status')=='confirmed' and a.get('identifier_fields_verified',True) and b.get('identifier_fields_verified',True)
  x=normalized_identifier(a.get('identifier_value'));y=normalized_identifier(b.get('identifier_value'))
  if comparable and verified and valid_identifier(x,a.get('identifier_type')) and valid_identifier(y,b.get('identifier_type')):
@@ -53,14 +58,17 @@ def screen_people(records,kind,revision=0):
   if not all(record.get(k) for k in ('case_id','lot_id','bidder_id','source_id')):
    exclusions.append({'reason':'缺少案件、标段、主体或来源','sources':[record['source_id']] if record.get('source_id') else []});continue
   if kind=='handler' and (record.get('principal_validated') is False or not all(record.get(k) for k in ('principal','authorization_scope')) or record.get('subject_type') not in ('person','organization')):
-   exclusions.append({'reason':'授权关系不完整或委托主体不明确','sources':[record['source_id']]+record.get('additional_sources',[])});continue
+   missing=[k for k in ('principal','authorization_scope') if not record.get(k)]
+   if record.get('principal_validated') is False and 'principal' not in missing:missing.append('principal')
+   if record.get('subject_type') not in ('person','organization'):missing.append('subject_type')
+   exclusions.append({'reason':'授权关系不完整或委托主体不明确','sources':[record['source_id']]+record.get('additional_sources',[]),'person':{'name':record.get('name',''),'bidder_id':record.get('bidder_id',''),'role':record.get('original_role') or record['role']},'missing_fields':missing,'known_fields':{k:record[k] for k in ('principal','authorization_scope') if record.get(k)},'field_sources':record.get('field_sources',{}),'record_id':record.get('id')});continue
   eligible.append(record)
  candidates=[]
  for a,b in combinations(eligible,2):
   if not comparable_scope(a,b):continue
   relation=identity_relation(a,b)
   if relation=='unknown':continue
-  item={'lot_id':a['lot_id'],'case_id':a['case_id'],'current_assignment_verified':bool(a.get('current_assignment_verified') and b.get('current_assignment_verified')),'identity_key':__import__('hashlib').sha256(repr((a.get('identifier_type',''),a.get('issuer',''),normalized_identifier(a.get('identifier_value')),normalized_identifier(b.get('identifier_value')))).encode()).hexdigest() if relation=='identifier_match' else '', 'synthetic':bool(a.get('synthetic') or b.get('synthetic')),'subject_type':a.get('subject_type') or 'unknown','subject_names':[a.get('name',''),b.get('name','')],'relation':relation,'subjects':[a['bidder_id'],b['bidder_id']],'roles':[a.get('original_role') or a['role'],b.get('original_role') or b['role']],'sources':list(dict.fromkeys([a['source_id'],b['source_id']]+a.get('additional_sources',[])+b.get('additional_sources',[]))),'interpretation':'同一来源的主体标识一致，待复核' if relation=='platform_subject_match' else '身份编号一致，待复核' if relation=='identifier_match' else ('同名但编号冲突，不合并' if relation=='identifier_conflict' else '姓名一致，身份待核验')}
+  item={'lot_id':a['lot_id'],'case_id':a['case_id'],'current_assignment_verified':bool(a.get('current_assignment_verified') and b.get('current_assignment_verified')),'identity_key':__import__('hashlib').sha256(repr(('national_id' if a.get('identifier_type') in NATIONAL_ID_TYPES else a.get('identifier_type',''),'' if a.get('identifier_type') in NATIONAL_ID_TYPES else a.get('issuer',''),normalized_identifier(a.get('identifier_value')),normalized_identifier(b.get('identifier_value')))).encode()).hexdigest() if relation=='identifier_match' else '', 'synthetic':bool(a.get('synthetic') or b.get('synthetic')),'subject_type':a.get('subject_type') or 'unknown','subject_names':[a.get('name',''),b.get('name','')],'relation':relation,'subjects':[a['bidder_id'],b['bidder_id']],'roles':[a.get('original_role') or a['role'],b.get('original_role') or b['role']],'sources':list(dict.fromkeys([a['source_id'],b['source_id']]+a.get('additional_sources',[])+b.get('additional_sources',[]))),'interpretation':'同一来源的主体标识一致，待复核' if relation=='platform_subject_match' else '身份编号一致，待复核' if relation=='identifier_match' else ('同名但编号冲突，不合并' if relation=='identifier_conflict' else '姓名一致，身份待核验')}
   if kind=='handler':item['authorization_scopes']=[a.get('authorization_scope',''),b.get('authorization_scope','')]
   if relation=='identifier_conflict':exclusions.append(item)
   else:candidates.append(item)
@@ -84,7 +92,7 @@ def records_for_case(case_id):
   rows=c.execute('SELECT s.id,s.record_json FROM s8_records s WHERE s.case_id=? AND NOT EXISTS (SELECT 1 FROM s8_records n WHERE n.case_id=s.case_id AND json_extract(n.record_json,\'$.supersedes_id\')=s.id) LIMIT 201',(case_id,)).fetchall()
  result=RecordList();result.truncated=len(rows)==201;hashes={}
  for row in rows:
-  record=json.loads(row['record_json'])
+  record=json.loads(row['record_json']);record['id']=row['id']
   if record['source_type']!='document' or not verify_id(case_id,record['source_id'],hashes):continue
   with db() as c:
    source=c.execute('SELECT m.bidder_id,m.role,e.source_location FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(record['source_id'],case_id)).fetchone()
@@ -106,12 +114,17 @@ def records_for_case(case_id):
    for field in ('identifier_type','issuer'):
     source_id=record.get('field_sources',{}).get(field,record['source_id'])
     field_row=c.execute('SELECT excerpt FROM evidence_records WHERE case_id=? AND id=?',(case_id,source_id)).fetchone()
-    if not record.get(field) or not field_row or record[field] not in field_row['excerpt']:identity_fields_verified=False
+    if field=='issuer' and record.get('identifier_type') in NATIONAL_ID_TYPES:continue
+    aliases=('居民身份证','身份证') if field=='identifier_type' and record.get(field) in NATIONAL_ID_TYPES else (record.get(field),)
+    if not field_row or not any(value and value in field_row['excerpt'] for value in aliases):identity_fields_verified=False
   record['identifier_fields_verified']=identity_fields_verified
   role_source=record.get('field_sources',{}).get('role',record['source_id'])
   with db() as c:assignment=c.execute('SELECT excerpt FROM evidence_records WHERE case_id=? AND id=?',(case_id,role_source)).fetchone()
   assignment_text=assignment['excerpt'] if assignment else ''
-  record['current_assignment_verified']=bool(re.search(r'本项目|本次投标|拟派',assignment_text)) and not any(x in assignment_text for x in ('历史业绩','过往项目','曾任'))
+  explicit_current=bool(re.search(r'本项目|本次投标|拟派',assignment_text))
+  human_current=record.get('verification_status')=='confirmed' and record.get('effective_range')=='本次投标' and bool(record.get('confirmation_method'))
+  history_only=any(x in assignment_text for x in ('历史业绩','过往项目','曾任'))
+  record['current_assignment_verified']=(explicit_current or human_current) and not history_only
 
   record['principal_validated']=record.get('principal') in (valid_names|{record['bidder_id']}) if record.get('kind')=='handler' else True
   if record.get('kind')=='handler':
@@ -161,4 +174,19 @@ def extract_people(documents):
    if organization and not (4<=len(name)<=80 and any(name.endswith(x) for x in ('公司','事务所','机构','中心','合伙企业'))):continue
    if not organization and not re.fullmatch(r'[\u4e00-\u9fff·]{2,8}',name):continue
    result.append({'case_id':document['case_id'],'lot_id':document.get('lot_id') or '','bidder_id':document['bidder_id'],'role':'authorization_agent' if organization else ROLE_LABELS[label],'original_role':label,'name':name,'subject_type':'organization' if organization else 'person','source_id':value['source'],'additional_sources':[header['source']],'verification_status':'unverified'})
+ # Associate separately labelled authorization fields only when the document has
+ # one unambiguous handler. Never infer a principal from file ownership alone.
+ for document in documents:
+  handlers=[r for r in result if r['source_id'] in {b['source'] for b in document.get('blocks',[])} and r['role'] in HANDLER_ROLES]
+  if len(handlers)!=1:continue
+  record=handlers[0]
+  for field,labels in [('principal','委托单位|委托主体|委托人名称|授权委托人'),('authorization_scope','授权事项|授权范围')]:
+   matches=[]
+   for block in document.get('blocks',[]):
+    match=re.fullmatch(r'(?:'+labels+r')\s*[:：]\s*([^\n；;]{1,200})',block.get('text','').strip())
+    if match:matches.append((match[1].strip(),block['source']))
+   if len({v for v,_ in matches})==1:
+    record[field]=matches[0][0];record.setdefault('additional_sources',[]).append(matches[0][1]);record.setdefault('field_sources',{})[field]=matches[0][1]
+  if record.get('principal'):record['principal_validated']=record['principal']==document.get('bidder_id')
+
  return result
