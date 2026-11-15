@@ -16,10 +16,10 @@
 #investigation-job-slot #screen-job-status h3{display:none}
 #investigation-job-slot #screen-job-status .progress{height:3px}
 #investigation-job-slot[data-job-state=completed] .progress,#investigation-job-slot[data-job-state=completed] #screen-job-status .mt-2{display:none}
-.investigation-workbench{display:grid;grid-template-columns:minmax(250px,34%) minmax(0,1fr);gap:20px;align-items:start;min-width:0}
+.investigation-workbench{display:block;min-width:0}
 .investigation-master,.investigation-detail{min-width:0;border:1px solid var(--ws-border);border-radius:var(--ws-radius);background:var(--ws-surface);overflow:hidden;box-shadow:none}
 .investigation-master{overflow:visible}
-.investigation-detail{position:sticky;top:16px;scroll-margin-top:16px}
+.investigation-detail{position:static;scroll-margin-top:16px;min-height:calc(100dvh - 16px)}
 .investigation-master-header,.investigation-detail-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:17px 18px;border-bottom:1px solid var(--ws-border);background:var(--ws-surface)}
 .investigation-master-header{position:sticky;top:0;z-index:1}
 .investigation-master-header h3,.investigation-detail-toolbar h3{margin:0;font-size:15px;font-weight:600;color:var(--ws-text);min-width:0;overflow-wrap:anywhere}
@@ -37,9 +37,6 @@
 .investigation-list-item strong{display:block;font-size:13px;font-weight:600}
 .investigation-list-item>span{display:block;margin-top:5px;font-size:12px;color:var(--ws-muted)}
 .investigation-list-item .badge{display:inline-flex;margin:0 0 7px;font-size:10px}
-.investigation-detail-toolbar [data-investigation-back],.investigation-detail-toolbar [data-investigation-expand]{display:none}
-.investigation-workbench.is-list-collapsed .investigation-master>:not(.investigation-list-toolbar){display:none}
-.investigation-workbench.is-list-collapsed .investigation-list-toolbar{border-bottom:0}
 .investigation-detail .investigation-record{margin:0;padding:20px;border:0;border-radius:0;background:transparent}
 .investigation-detail .investigation-detail-body{padding:20px}
 .investigation-detail-body>.investigation-record{padding:0}
@@ -69,7 +66,6 @@
 .investigation-detail .result-group-heading .badge{white-space:normal;text-align:left;line-height:1.5}
 @media(min-width:1500px){.screen-workbench .investigation-record-columns{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}.screen-workbench .investigation-evidence{border-top:0;border-left:1px solid var(--ws-border);padding:0 0 0 20px}}
 @media(min-width:600px) and (max-width:1100px){
- .investigation-workbench{grid-template-columns:minmax(205px,36%) minmax(0,1fr);gap:12px}
  .investigation-master-header,.investigation-detail-toolbar{padding:13px 12px}
  .investigation-list-item,.investigation-list-group>summary{padding:12px}
  .investigation-detail .investigation-record,.investigation-detail .investigation-detail-body{padding:14px}
@@ -80,13 +76,7 @@
  .investigation-run-record{border-left:0;border-top:1px solid var(--ws-border);padding:18px 0 0}
 }
 @media(max-width:599px){
- .investigation-workbench{display:block}
- .investigation-detail{position:static}
- .investigation-workbench[data-investigation-view=list] .investigation-detail{display:none}
- .investigation-workbench[data-investigation-view=detail] .investigation-master{display:none}
- .investigation-workbench[data-investigation-view=detail] .investigation-detail{display:block}
  .investigation-detail-toolbar [data-investigation-back]{display:inline-flex}
- .investigation-workbench [data-investigation-expand]{display:none!important}
  .investigation-detail .investigation-record,.investigation-detail .investigation-detail-body{padding:16px}
  .investigation-detail-body>.investigation-record{padding:0}
  .screen-workbench .investigation-record .comparison-parties{grid-template-columns:minmax(0,1fr)}
@@ -110,7 +100,6 @@
 .investigation-detail .result-actions .btn{max-width:100%;white-space:normal;text-align:left}
 @media(min-width:600px) and (max-width:1100px){.investigation-detail>.investigation-summary{padding:14px}.investigation-list-toolbar{padding:12px}.investigation-master [data-result-counts]{padding:10px 12px 0}}
 @media(max-width:599px){.investigation-detail>.investigation-summary{padding:16px}}
-@media(max-width:599px){.investigation-workbench.is-list-collapsed[data-investigation-view=list] .investigation-master{display:block}}
 .investigation-list-tools{border-top:1px solid var(--ws-border);padding:14px 16px;font-size:12px;line-height:1.8;color:var(--ws-muted)}
 .investigation-list-tools>summary{color:var(--ws-primary);cursor:pointer}
 .investigation-list-tools .investigation-audit{margin-top:14px}
@@ -246,3 +235,21 @@
 .investigation-list-group>.result-pager{padding:12px;margin:0;border-bottom:0;font-size:11px}
 .investigation-list-toolbar h3{white-space:nowrap}
 .investigation-list-toolbar .btn{padding:3px 0;font-size:11px;white-space:nowrap}
+
+/* Investigation records use full-page list and detail routes at every width. */
+.investigation-detail-toolbar [data-investigation-back]{display:inline-flex}
+.investigation-list-item{display:grid;grid-template-columns:minmax(0,1fr) fit-content(14ch);column-gap:24px;text-decoration:none}
+.investigation-list-item>strong,.investigation-list-item>span:not(.investigation-review-state){grid-column:1;min-width:0}
+.investigation-list-item>.investigation-review-state{grid-column:2;grid-row:1 / span 2;align-self:center;margin-top:0;text-align:right;max-width:14ch;min-width:0}
+.investigation-list-item:hover{text-decoration:none}
+.investigation-review-state{font-size:12px;color:var(--ws-muted)}
+.investigation-entry-header{padding:20px 20px 0}
+.investigation-entry-header h1{font-size:22px;line-height:1.6;margin:0 0 8px;font-weight:600;overflow-wrap:anywhere}
+.investigation-entry-header p{font-size:12px;color:var(--ws-muted);margin:0}
+.investigation-detail-toolbar{justify-content:flex-start}
+.investigation-detail-toolbar [data-investigation-prev]{margin-left:auto}
+@media(max-width:599px){.investigation-entry-header{padding:16px 16px 0}.investigation-entry-header h1{font-size:18px}}
+@media(max-width:479px){.investigation-list-item{grid-template-columns:minmax(0,1fr);row-gap:4px}.investigation-list-item>.investigation-review-state{grid-column:1;grid-row:auto;text-align:left;max-width:100%}}
+
+.investigation-detail .quote-amount-source{text-decoration:underline;text-underline-offset:3px;font-variant-numeric:tabular-nums}
+.investigation-detail [data-entry-quotes] td:first-child>small{display:block;margin-top:3px}

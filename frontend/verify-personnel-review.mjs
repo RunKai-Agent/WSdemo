@@ -45,5 +45,35 @@ try{
  const ocrCase=(await (await api.post('/api/cases',{data:{name:'OCR人员校正（合成）'}})).json()).id;await api.put(`/api/cases/${ocrCase}/lot-scope`,{data:{mode:'single',lot_id:'L01'}});
  const image=await api.post(`/api/cases/${ocrCase}/files`,{multipart:{files:{name:'合成扫描.png',mimeType:'image/png',buffer:readFileSync(join(project,'fixtures/demo/s8/合成扫描.png'))}}});if(!image.ok()||(await image.json())[0].error)throw Error('OCR上传失败');const ocrFile=(await (await api.get(`/api/cases/${ocrCase}`)).json()).files[0];await api.put(`/api/cases/${ocrCase}/files/${ocrFile.id}/role`,{data:{role:'bid',bidder_id:'合成甲方建设有限公司'}});
  await page.goto(base+'#/projects');await page.reload({waitUntil:'networkidle'});await page.getByRole('row').filter({hasText:'OCR人员校正（合成）'}).getByRole('button',{name:'打开项目'}).click();await page.locator('#reader-title').waitFor();await page.locator('nav.project-nav [data-view=investigation]').click();await page.locator('#personnel-panel > summary').click();await page.getByRole('button',{name:'从材料补充人员信息'}).click();await page.locator('#personnel-dialog [data-person-ocr]').waitFor({state:'visible'});if(await page.locator('[name=correction_note]').isVisible())throw Error('OCR校正字段默认未收起');await page.locator('[name=manual_ocr_correction]').check();await page.locator('[name=correction_note]').waitFor({state:'visible'});await page.locator('#personnel-dialog [data-person-cancel]').click();
- if(errors.length)throw Error(errors.join(';'));const result={result:'pass',panelOnDemand:true,formOnlyOnDemand:true,baseVisibleControls:baseInputs,automaticOwnership:true,conditionalFields:true,crossDocumentSources:true,staleAndRerun:true,relatedChecks:true,report:true,unknownLotBlocked:true,realOcrConditional:true,mobileOverflow:false,pageErrors:errors};writeFileSync(join(out,'browser.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
+ // Alert-style investigation regression uses real deterministic APIs and the production dist.
+ const alertCase=(await (await api.post('/api/cases',{data:{name:'整页线索复核验收（合成）'}})).json()).id;
+ await api.put(`/api/cases/${alertCase}/lot-scope`,{data:{mode:'single',lot_id:'L01'}});
+ for(const bidder of ['甲','乙'])await add(alertCase,bidder+'联系表.txt','联系电话：13812345678\n联系电话：13987654321',bidder);
+ const screened=await api.post(`/api/cases/${alertCase}/screen`);if(!screened.ok())throw Error('alert screen '+await screened.text());
+ await page.goto(`${base}/#/projects/${alertCase}/investigation`);await page.locator('[data-group-filter]').waitFor();
+ if(await page.locator('.investigation-detail').count())throw Error('清单默认打开了详情');
+ await page.locator('[data-group-filter]').selectOption('extract_and_link_entities');
+ const phone=page.locator('[data-investigation-select]').filter({hasText:'138****5678'});await phone.waitFor();
+ const firstKey=await phone.getAttribute('data-investigation-select');await phone.click();
+ await page.locator('[data-investigation-heading]').waitFor();if(await page.locator('[data-investigation-list]').count())throw Error('详情仍显示并排清单');
+ const originalRoute=await page.evaluate(()=>location.hash);if(!originalRoute.includes('/results/'))throw Error('详情缺少可刷新路由');
+ const review=page.locator('.investigation-detail [data-version-review]').first();await review.click();
+ const versionId=await page.locator('.investigation-detail [data-inline-review]').first().getAttribute('data-inline-review');
+ await page.locator('#version-decision').selectOption('needs_more');await page.locator('#version-note').fill('隔离验收：核对号码归属');
+ const saved=page.waitForResponse(r=>r.url().includes(`/api/finding-versions/${versionId}/reviews`)&&r.request().method()==='POST');
+ await page.locator('#version-review-form button').click();if(!(await saved).ok())throw Error('复核API未成功');
+ await page.locator('.investigation-detail').getByText('最近复核：需补充 · 隔离验收：核对号码归属',{exact:true}).waitFor();
+ const receipts=(await (await api.get(`/api/cases/${alertCase}/findings`)).json()).findings;
+ if(!receipts.find(f=>f.id===versionId)?.reviews.some(r=>r.note==='隔离验收：核对号码归属'&&r.decision==='needs_more'))throw Error('复核未保存到真实API');
+ await page.reload();await page.locator('.investigation-detail').getByText('最近复核：需补充 · 隔离验收：核对号码归属',{exact:true}).waitFor();
+ if(await page.evaluate(()=>location.hash)!==originalRoute)throw Error('刷新丢失详情路由');
+ await page.locator('[data-investigation-back]').click();await page.locator('[data-group-filter]').waitFor();
+ if(await page.locator('[data-group-filter]').inputValue()!=='extract_and_link_entities')throw Error('返回丢失筛选');
+ if(await page.locator(`[data-investigation-select="${firstKey}"]`).evaluate(el=>el!==document.activeElement))throw Error('返回没有恢复线索焦点');
+ await page.locator('[data-investigation-select]').filter({hasText:'139****4321'}).click();
+ await page.locator('.investigation-detail').getByText(/139\*\*\*\*4321/).first().waitFor();
+ if((await page.locator('.investigation-detail').innerText()).includes('138****5678'))throw Error('切换线索混入前项号码');
+ if(await page.locator('.investigation-detail').getByText('最近复核：需补充 · 隔离验收：核对号码归属',{exact:true}).count())throw Error('切换线索混入前项复核');
+ await page.screenshot({path:join(out,'alert-detail.png')});
+ if(errors.length)throw Error(errors.join(';'));const result={result:'pass',panelOnDemand:true,formOnlyOnDemand:true,baseVisibleControls:baseInputs,automaticOwnership:true,conditionalFields:true,crossDocumentSources:true,staleAndRerun:true,relatedChecks:true,report:true,unknownLotBlocked:true,realOcrConditional:true,alertListDetail:true,realApiReviewReceipt:true,refreshReview:true,returnFilterAndFocus:true,isolatedCandidateSwitch:true,mobileOverflow:false,pageErrors:errors};writeFileSync(join(out,'browser.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{if(browser)await browser.close();if(api)await api.dispose();if(server.exitCode===null){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}rmSync(root,{recursive:true,force:true})}

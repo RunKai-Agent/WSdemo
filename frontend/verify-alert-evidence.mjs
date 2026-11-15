@@ -1,0 +1,28 @@
+import ts from 'typescript';
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import assert from 'node:assert/strict';
+const root=resolve(import.meta.dirname,'..'),cache=new Map();
+function moduleURL(name){if(cache.has(name))return cache.get(name);let source=ts.transpileModule(readFileSync(resolve(root,'frontend/src',name+'.ts'),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;source=source.replace(/from ['"]\.\/([^'"]+)['"]/g,(_,dep)=>'from '+JSON.stringify(moduleURL(dep)));const url='data:text/javascript;base64,'+Buffer.from(source).toString('base64');cache.set(name,url);return url}
+const {ScreenResults}=await import(moduleURL('screen_results'));
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const r=new ScreenResults(esc,()=>{},()=>{},()=>{},()=>{});
+const rows=Array.from({length:12},(_,i)=>({code:'ITEM-'+i,a_name:'混凝土',spec:'规格',unit:'米',status:'valid',price_basis:'unit_price',a_amount:'100.0100',b_amount:'102.0102',difference:'2.0002',a_source:'amount-a-'+i,b_source:'amount-b-'+i}));
+const candidate={patterns:['固定差额'],items:rows};
+const group={tool:'analyze_quote_pattern',inputs:{a:'a',b:'b'},status:'ok',contract:{parties:[{side:'b',bidder:'乙'},{side:'a',bidder:'甲'}]},metrics:{difference_median:'2.0002',valid_count:12,items:[{...rows[0],code:'UNRELATED-ROW',a_amount:'99999'}]},findings_candidates:[candidate],evidence_summaries:[{id:'amount-a-0',label:'甲报价.csv · Sheet1!G2'}]};
+r.result={results:[group]};
+let html=r.detail({key:'own-quote',section:'clues',title:'报价线索',item:candidate,gi:0,ci:0});
+assert.match(html,/逐项报价依据/);assert.match(html,/甲单价/);assert.match(html,/乙单价/);assert.match(html,/差额（乙减甲）/);
+assert.match(html,/<button[^>]*class="[^"]*quote-amount-source[^"]*"[^>]*data-evidence="amount-a-0"[^>]*aria-label="[^"]*甲报价.csv · Sheet1!G2[^"]*100\.0100[^"]*"[^>]*title="[^"]*">100\.0100<\/button>/);assert.doesNotMatch(html,/<th>对应原文<\/th>/);assert.match(html,/点击单价可查看原文/);assert.match(html,/ITEM-0<\/strong><span> · 混凝土<\/span>/);
+assert.match(html,/100\.0100/);assert.match(html,/102\.0102/);assert.match(html,/2\.0002/);assert.match(html,/data-evidence="amount-a-0"/);assert.match(html,/甲报价.csv · Sheet1!G2/);
+const primary=html.split('data-check-records')[0];assert.doesNotMatch(primary,/UNRELATED-ROW|99999/);assert.equal((primary.match(/data-quote-evidence-row/g)||[]).length,10);
+r.pages['own-quote:amounts']=1;html=r.detail({key:'own-quote',section:'clues',title:'报价线索',item:candidate,gi:0,ci:0});assert.match(html,/ITEM-11/);assert.match(html,/data-evidence="amount-b-11"/);
+const {candidateSentence}=await import(moduleURL('investigation_copy'));
+html=r.detail({key:'same-title',section:'clues',title:candidateSentence(group,candidate),item:candidate,gi:0,ci:0});assert.doesNotMatch(html,/<div class="candidate-record" data-card-fact>/);
+const noSource={...rows[0],a_source:null,b_source:null};assert.doesNotMatch(r.evidenceDetail(group,{items:[noSource]},'no-source'),/quote-amount-source/);
+const manySources={...rows[0],a_rows:[{amount:'100.0100',source:'extra-a',file:{file_name:'已绑定甲报价.csv'},location:{row:2}}]};const multi=r.evidenceDetail(group,{items:[manySources]},'multi');assert.match(multi,/data-evidence="extra-a"/);assert.match(multi,/原文 1/);assert.match(multi,/原文 2/);
+const missing={patterns:['固定差额']};group.findings_candidates=[missing];html=r.detail({key:'missing',section:'clues',title:'历史报价',item:missing,gi:0,ci:0});assert.match(html,/未保存逐项金额/);assert.doesNotMatch(html.split('data-check-records')[0],/99999|100\.0100/);
+const text={text:'实际共同原文 <合同>',sources:['text-own']};r.result.results=[{tool:'compare_documents',inputs:{},status:'ok',metrics:{},findings_candidates:[text]}];html=r.detail({key:'text',section:'records',title:'文本',item:text,gi:0,ci:0});assert.match(html,/实际共同原文 &lt;合同&gt;/);assert.match(html,/data-evidence="text-own"/);
+r.result.results=[group];group.findings_candidates=[candidate];html=r.detail({key:'issue',section:'issues',title:'业务问题',item:{evidence_ids:['issue-own']},links:[{gi:0,ci:0}]});assert.match(html,/data-linked-evidence/);assert.match(html,/data-entry-quotes/);assert.match(html,/data-evidence="issue-own"/);
+const task={id:'person',summary:'请核对授权',source_id:'person-name',field_sources:{principal:'principal-source'}};html=r.detail({key:'task',section:'tasks',title:'待办',item:task});assert.match(html,/data-evidence="person-name"/);assert.match(html,/data-evidence="principal-source"/);
+console.log('PASS alert evidence: saved exact amounts, row links, candidate scope, pagination, raw text, linked issue and task sources');
