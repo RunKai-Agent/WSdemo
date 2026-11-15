@@ -99,8 +99,17 @@ async def events(run_id:str,request:Request):
   cursor=after
   while not await request.is_disconnected():
    with db() as c: rows=c.execute('SELECT seq,type,payload FROM agent_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(run_id,cursor)).fetchall()
+   from backend.security import enabled,session,sanitize
+   if enabled() and not session(request):break
+   visible={'status','task_started','task_completed','waiting_input','resumed','completed','failed','cancelled','recoverable','usage','screen','partial'}
    for row in rows:
-    cursor=row['seq'];yield f"id: {cursor}\nevent: {row['type']}\ndata: {row['payload']}\n\n"
+    cursor=row['seq']
+    if enabled() and row['type'] not in visible:continue
+    payload=json.loads(row['payload'])
+    if enabled():
+     allowed={'status','task_id','statement','reason','completed','total','missing','material_revision','input_tokens','output_tokens','investigation_count','general_count','candidate_count'}
+     payload={k:v for k,v in payload.items() if k in allowed}
+    yield f"id: {cursor}\nevent: {row['type']}\ndata: {json.dumps(payload,ensure_ascii=False)}\n\n"
    run=store.run_row(run_id)
    if run['status'] in ('completed','partial','failed','cancelled','waiting_input','recoverable') and len(rows)<100:break
    await asyncio.sleep(1)

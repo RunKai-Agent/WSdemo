@@ -18,6 +18,9 @@ from backend.api.s8_platform import router as s8_platform_router
 from backend.agent.store import initialize_agent
 from backend.jobs.agent import mark_recoverable
 
+if os.getenv('BIAOZHENG_DEPLOYMENT')=='1' and os.getenv('BIAOZHENG_TESTING')=='1':
+    raise RuntimeError('部署环境禁止测试模式')
+
 if os.environ.get("BIAOZHENG_TESTING") != "1":
     initialize()
     initialize_agent()
@@ -29,11 +32,15 @@ from backend.s9.jobs import start_worker,stop_worker
 
 @asynccontextmanager
 async def lifespan(app):
+    from backend.security import initialize as initialize_security
+    initialize_security()
     start_worker()
     try:yield
     finally:stop_worker()
 
-app = FastAPI(title='围串标识别',lifespan=lifespan)
+app = FastAPI(title='围串标识别',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+from backend.security import router as security_router,protect
+app.include_router(security_router)
 app.include_router(s9_jobs_router)
 from backend.api.s9_results import router as s9_results_router
 app.include_router(s9_results_router)
@@ -66,6 +73,18 @@ async def hide_deleted_cases(request:Request,call_next):
             return JSONResponse(status_code=404,content={'detail':'项目不存在'})
     return await call_next(request)
 
+# Registered last so authentication executes before any business database lookup.
+app.middleware('http')(protect)
+
 @app.exception_handler(Exception)
 async def safe_error(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={'detail':'服务内部错误，请检查本地配置'})
+
+
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+@app.exception_handler(RequestValidationError)
+async def safe_validation(request:Request,exc:RequestValidationError):
+    if request.url.path.startswith('/api/auth/'):
+        return JSONResponse(status_code=422,content={'detail':'登录信息格式无效'})
+    return await request_validation_exception_handler(request,exc)
