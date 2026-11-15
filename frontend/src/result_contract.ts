@@ -14,7 +14,7 @@ export class ContentBrowser {
  constructor(private api:Api,private esc:Escape,private evidence:(id:string)=>void,private reviewed?:()=>Promise<void>){}
  bind(caseId:string){document.querySelectorAll<HTMLElement>('[data-content-snapshot]').forEach(button=>button.onclick=()=>{this.caseId=caseId;this.key=button.dataset.contentSnapshot!;this.groupCursors=[''];this.groupPage=0;void this.groups()})}
  private shell(){
-  if(!this.dialog){this.dialog=document.createElement('dialog');this.dialog.className='app-dialog content-dialog';this.dialog.style.width='min(1100px,95vw)';document.body.append(this.dialog)}
+  if(!this.dialog){this.dialog=document.createElement('dialog');this.dialog.className='app-dialog content-dialog';document.body.append(this.dialog)}
   if(!this.dialog.open)this.dialog.showModal();
   this.dialog.innerHTML='<div class="d-flex justify-content-between align-items-center"><h3>重复内容与全部位置</h3><button class="btn btn-sm" data-content-close>关闭</button></div><div data-content-body class="mt-3">加载中…</div>';
   this.dialog.querySelector<HTMLElement>('[data-content-close]')!.onclick=()=>this.dialog!.close();

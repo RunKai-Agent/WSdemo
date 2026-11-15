@@ -65,6 +65,11 @@ class ReadingFactTests(unittest.TestCase):
   self.assertEqual(finding_text(self.quote([(100,102),(200,204)])),'2个可比清单项中，西山建设报价均比东海建设高2%')
   self.assertIn('报价均相同',finding_text(self.quote([(100,100),(200,200)])))
   self.assertNotIn('高2%',finding_text(self.quote([(100,102),(200,205)])))
+ def test_quote_reader_rounds_only_display_and_keeps_small_nonzero(self):
+  from backend.reports.reading import finding_text
+  self.assertIn('低约1.9608%',finding_text(self.quote([(102,100),(204,200)])))
+  self.assertNotIn('高0%',finding_text(self.quote([('100000000000','100000000001')])))
+  self.assertIn('1.000E-9%',finding_text(self.quote([('100000000000','100000000001')])))
  def test_excluded_finding_stays_out_of_pending_findings(self):
   from backend.reports.reading import sections
   s={'synthetic':True,'case':{'name':'测试','id':'case'},'created_at':'2026-01-01T00:00:00+00:00','material_revision':1,'screen':{'results':[]},'files':[],'evidence':{},'run':None,'findings':[{'kind':'extract_and_link_entities','status':'candidate','detail':{'kind':'联系电话','value':'138****5678','subjects':['东海','西山']},'evidence_ids':[],'reviews':[{'decision':'excluded','note':'已核实为公开咨询电话'}]}]}

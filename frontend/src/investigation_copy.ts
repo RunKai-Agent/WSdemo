@@ -1,6 +1,6 @@
 // Read saved calculations without changing their classification or evidence.
 const fieldNames:Record<string,string>={phone:'联系电话',email:'电子邮箱',address:'地址',address_text:'地址',identifier:'身份编号'};
-const number=(v:any)=>Number(v).toLocaleString('zh-CN',{maximumFractionDigits:6});
+const number=(v:any)=>Number(v).toLocaleString('zh-CN',{maximumFractionDigits:4});
 export function candidateSentence(g:any,x:any){
  const parties=g.contract?.parties||[],names=(x.subjects?.length?x.subjects:parties.map((p:any)=>p.bidder).filter(Boolean));
  const subjects=Array.from(new Set<string>(names)).join('、'),prefix=subjects?subjects+'的':'';
@@ -15,10 +15,23 @@ export function candidateSentence(g:any,x:any){
   const complete=rows.length>0&&rows.length===m.valid_count&&pairs.every(p=>p.a&&p.b&&p.a.n>0n);
   const facts:string[]=[];
   if(x.patterns.includes('固定比例')&&m.ratio_median!=null){
-   const ratio=decimal(m.ratio_median);
-   const exact=complete&&ratio&&pairs.every(p=>p.a&&p.b&&p.b.n*p.a.d*ratio.d===p.a.n*p.b.d*ratio.n);
-   const delta=(Number(m.ratio_median)-1)*100;
-   if(exact)facts.push(`${rows.length}个可比项目中，${b}的${price}每项都${delta===0?`与${a}相同`:`比${a}${delta>0?'高':'低'}${number(Math.abs(delta))}%`}`);
+   // Compare source amounts directly: a saved median can round a recurring ratio.
+   const first=pairs[0];
+   const exact=complete&&pairs.every(p=>p.a&&p.b&&first.a&&first.b&&p.b.n*p.a.d*first.a.n*first.b.d===first.b.n*first.a.d*p.a.n*p.b.d);
+   if(exact){
+    const signed=(first.b!.n*first.a!.d-first.a!.n*first.b!.d)*100n,denominator=first.a!.n*first.b!.d,numerator=signed<0n?-signed:signed;
+    const scaled=numerator*10000n,whole=scaled/denominator,remainder=scaled%denominator;
+    // Match the report's four-decimal, half-even presentation without float loss.
+    const rounded=whole+(remainder*2n>denominator||(remainder*2n===denominator&&whole%2n!==0n)?1n:0n);
+    let shown=(rounded/10000n).toString()+(rounded%10000n?'.'+(rounded%10000n).toString().padStart(4,'0').replace(/0+$/,''):'');
+    let approximate=rounded*denominator!==numerator*10000n;
+    if(numerator&&rounded===0n){
+     shown=(Number(numerator)/Number(denominator)).toExponential(3).replace('e','E');
+     const [coefficient,exponent]=shown.split('E'),value=decimal(coefficient)!;
+     approximate=value.n*denominator!==numerator*value.d*10n**BigInt(-Number(exponent));
+    }
+    facts.push(`${rows.length}个可比项目中，${b}的${price}每项都${signed===0n?`与${a}相同`:`比${a}${signed>0n?'高':'低'}${approximate?'约':''}${shown}%`}`);
+   }
    else {const matched=rows.filter((r:any)=>r.ratio_match).length;facts.push(`${a}、${b}的${price}中${matched?`有${matched}项`:''}呈接近的比例，${b}约为${a}的${number(m.ratio_median)}倍`)}
   }
   if(x.patterns.includes('固定差额')&&m.difference_median!=null){

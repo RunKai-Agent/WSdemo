@@ -6,6 +6,7 @@ import re
 from collections import Counter,defaultdict
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 from reportlab.pdfbase import pdfmetrics
@@ -15,6 +16,27 @@ from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.pagesizes import A4
 from backend.tools.redaction import redact_identifiers
+
+# Inline the shared local stylesheet so exported HTML remains self-contained.
+DESIGN_TOKENS=(Path(__file__).resolve().parents[2]/'static/design-tokens.css').read_text()
+PRINT_COLORS=dict(re.findall(r'--ws-(primary|text|muted):\s*(#[0-9a-fA-F]{6})',DESIGN_TOKENS))
+REPORT_CSS='''
+*{box-sizing:border-box}html{background:var(--ws-bg);color:var(--ws-text)}
+body{max-width:880px;margin:40px auto;padding:48px 56px;background:var(--ws-surface);border:1px solid var(--ws-border);border-radius:var(--ws-radius);font:15px/1.9 var(--ws-font);overflow-wrap:anywhere}
+h1{font-size:28px;line-height:1.45;letter-spacing:-.03em;margin:0;padding:0 0 24px;border-bottom:3px solid var(--ws-primary)}
+h2{margin:40px 0 18px;font-size:21px;line-height:1.5;color:var(--ws-primary)}
+h3{margin:26px 0 12px;font-size:17px;line-height:1.7;break-after:avoid}
+p{margin:10px 0}.meta{margin:20px 0 32px;color:var(--ws-muted);font-size:13px}
+details{margin:18px 0;padding:12px 16px;background:var(--ws-subtle);border:1px solid var(--ws-border);border-radius:var(--ws-radius-sm)}
+summary{cursor:pointer;color:var(--ws-primary);font-weight:600;min-height:28px}details[open] summary{margin-bottom:12px}
+a{color:var(--ws-primary);text-underline-offset:3px}.links{display:inline-block;font-size:13px;margin-left:8px}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--ws-primary);outline-offset:4px;border-radius:2px}
+nav{display:flex;flex-wrap:wrap;gap:12px;margin-top:40px;padding-top:24px;border-top:1px solid var(--ws-border);font-size:13px}
+nav a{padding:8px 12px;min-height:40px;border:1px solid var(--ws-border);border-radius:var(--ws-radius-sm);text-decoration:none}
+nav a:hover{background:var(--ws-primary-soft);border-color:var(--ws-primary)}
+@media(max-width:600px){html{background:var(--ws-surface)}body{margin:0;padding:28px 20px;border:0;border-radius:0}h1{font-size:24px}h2{font-size:20px;margin-top:32px}nav a{flex:1 1 auto;text-align:center}}
+@media print{@page{size:A4;margin:18mm}html,body{background:#fff}body{max-width:none;margin:0;padding:0;border:0;font-size:10pt;color:#23384b}h1{font-size:20pt}h2{font-size:15pt}h3{font-size:12pt}nav,.links{display:none}details{background:transparent;border:0;border-left:2px solid #dce5ed;border-radius:0;break-inside:auto}details::details-content{display:block;content-visibility:visible}details>summary{display:none}details>*{display:block}p{orphans:3;widows:3}}
+'''
 
 ROLES={'bid':'投标文件','quote':'报价材料','tender_template':'招标模板','history':'历史投标记录','supplement':'补充材料','unconfirmed':'用途未确认的材料'}
 DECISIONS={'confirmed':'确认线索','excluded':'排除线索','needs_more':'需要补充核实'}
@@ -67,8 +89,10 @@ def finding_text(v):
     if x0==y0:return f"{len(items)}个可比清单项中，{a}与{b}报价均相同"
     pct=(y0-x0)*100/x0
     if pct*x0==(y0-x0)*100:
-     number=format(abs(pct).normalize(),'f')
-     return f"{len(items)}个可比清单项中，{b}报价均比{a}{'高' if pct>0 else '低'}{number}%"
+     number=format(abs(pct),'.4f').rstrip('0').rstrip('.')
+     if Decimal(number)==0:number=format(abs(pct),'.3E')
+     approximate='约' if Decimal(number)!=abs(pct) else ''
+     return f"{len(items)}个可比清单项中，{b}报价均比{a}{'高' if pct>0 else '低'}{approximate}{number}%"
     return f"{len(items)}个可比清单项中，{a}与{b}报价呈固定比例"
   return '报价呈'+'、'.join(d.get('patterns',[])) if d.get('patterns') else '报价规律待核实'
  if kind=='compare_documents':return f"两份材料存在{d.get('length',len(d.get('text','')))}字相同正文"
@@ -208,18 +232,18 @@ def render_html(s,hash_,report_id=None):
   parts.append(f'<{tag}'+(' class="meta"' if typ=='meta' else '')+binding+'>'+line+f'</{tag}>')
  if report_id:
   rid=quote(report_id,safe='');parts.append(f'<nav><a href="/api/reports/{rid}/pdf">打开 PDF</a><a href="/api/reports/{rid}/html?view=original">查看生成时原版</a><a href="/api/reports/{rid}/pdf?view=original">原版 PDF</a></nav>')
- return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>调查报告</title><style>body{max-width:800px;margin:48px auto;padding:0 24px;font:16px/1.8 sans-serif;color:#253242}h1{font-size:28px;border-bottom:2px solid #325e85;padding-bottom:20px}h2{margin-top:36px;color:#325e85;font-size:21px}h3{margin-top:26px;font-size:18px}p{overflow-wrap:anywhere}.meta,summary{color:#5c6975}details{border-left:2px solid #dce3e8;padding:8px 16px;margin:16px 0}summary{cursor:pointer}.links{font-size:13px}a{color:#245b88;margin-right:12px}nav{border-top:1px solid #dce3e8;margin-top:40px;padding-top:20px;font-size:14px}@media(max-width:600px){body{margin:24px auto;padding:0 18px}h1{font-size:24px}}@media print{details{display:block}nav{display:none}}</style></head><body>'+ '\n'.join(parts)+'</body></html>').encode()
+ return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>调查报告</title><style>'+DESIGN_TOKENS+REPORT_CSS+'</style></head><body><main aria-label="调查报告">'+ '\n'.join(parts)+'</main></body></html>').encode()
 
 def render_pdf(s,hash_):
  from backend.reports.service import FONT
  if not FONT.is_file():raise RuntimeError('缺少随项目提供的中文字体 Noto Sans SC')
  pdfmetrics.registerFont(TTFont('ReportChinese',str(FONT)))
- styles={kind:ParagraphStyle(kind,fontName='ReportChinese',fontSize=size,leading=leading,spaceAfter=8,spaceBefore=12 if kind in ('h','sub') else 0,wordWrap='CJK',textColor=colors.HexColor('#325e85' if kind=='h' else '#253242')) for kind,size,leading in [('title',19,28),('h',13,21),('sub',11,18),('p',9,15),('meta',8,14),('source',8,13)]}
+ styles={kind:ParagraphStyle(kind,fontName='ReportChinese',fontSize=size,leading=leading,spaceAfter=8,spaceBefore=18 if kind=='h' else 12 if kind=='sub' else 0,keepWithNext=kind in ('title','h','sub'),wordWrap='CJK',textColor=colors.HexColor(PRINT_COLORS['primary' if kind in ('title','h') else 'muted' if kind in ('meta','source') else 'text'])) for kind,size,leading in [('title',19,28),('h',13,21),('sub',11,18),('p',9,15),('meta',8,14),('source',8,13)]}
  buf=io.BytesIO();doc=SimpleDocTemplate(buf,pagesize=A4,rightMargin=45,leftMargin=45,topMargin=48,bottomMargin=48,title='线索调查报告',invariant=1)
  story=[];clean=reader_text(s)
  for kind,text,refs in sections(s):
   if kind in ('sources_begin','sources_end'):continue
   story.append(Paragraph(html.escape(clean(text)).replace('\n','<br/>'),styles[kind]))
  def footer(canvas,doc):
-  canvas.setFont('ReportChinese',8);canvas.setFillColor(colors.HexColor('#77818d'));canvas.drawRightString(A4[0]-45,27,str(doc.page))
+  canvas.setFont('ReportChinese',8);canvas.setFillColor(colors.HexColor(PRINT_COLORS['muted']));canvas.drawRightString(A4[0]-45,27,str(doc.page))
  doc.build(story,onFirstPage=footer,onLaterPages=footer);return buf.getvalue()
