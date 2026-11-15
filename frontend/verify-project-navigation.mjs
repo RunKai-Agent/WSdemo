@@ -34,12 +34,12 @@ try{
  await page.goBack();await page.waitForFunction(()=>document.querySelector('#page-title')?.textContent==='调查报告');
  await page.goForward();await page.waitForFunction(()=>document.querySelector('#page-title')?.textContent==='项目材料');
  const hash=await page.evaluate(()=>location.hash);await page.locator('.skip-link').focus();await page.keyboard.press('Enter');assert.equal(await page.evaluate(()=>location.hash),hash);assert.equal(await page.evaluate(()=>document.activeElement.id),'workspace-main');
- await page.locator('.project-nav [data-view=investigation]').click();await page.locator('#investigation-focus').fill('甲项目的调查疑点');
+ await page.locator('.project-nav [data-view=investigation]').click();await page.locator('#investigation-ai-options > summary').click();await page.locator('#investigation-focus').fill('甲项目的调查疑点');
  await page.locator('#project-switcher').selectOption(b);await page.waitForFunction(()=>document.querySelector('.project-context')?.textContent?.includes('乙项目'));assert.equal(await page.locator('#investigation-focus').inputValue(),'');
  await page.locator('#project-switcher').selectOption(a);await page.waitForFunction(()=>document.querySelector('.project-context')?.textContent?.includes('甲项目'));assert.equal(await page.locator('#investigation-focus').inputValue(),'甲项目的调查疑点');
  assert.equal(await page.locator('.project-nav-link').count(),3);
  await page.locator('.investigation-tabs [data-view=relations]').click();assert.match(await page.evaluate(()=>location.hash),/investigation\/relations$/);assert.equal(await page.locator('.project-nav [data-view=investigation]').getAttribute('aria-current'),'page');
- await page.reload();await page.locator('.investigation-tabs [data-view=relations][aria-current=page]').waitFor();await page.goBack();await page.locator('#investigation-focus').waitFor();
+ await page.reload();await page.locator('.investigation-tabs [data-view=relations][aria-current=page]').waitFor();await page.goBack();await page.locator('#investigation-ai-options > summary').waitFor();if(!await page.locator('#investigation-ai-options').evaluate(el=>el.open))await page.locator('#investigation-ai-options > summary').click();await page.locator('#investigation-focus').waitFor();
  await page.goto(`${base}/#/projects/${a}/relations`);await page.locator('.investigation-tabs [data-view=relations][aria-current=page]').waitFor();
  await page.locator('.back-to-projects').click();assert.equal(await page.locator('.project-nav').count(),0);assert.equal(await page.locator('#page-title').textContent(),'调查项目');
  slowA=true;await page.locator(`[data-open="${a}"]`).click();await page.locator('#project-switcher').selectOption(b);await page.waitForFunction(()=>document.querySelector('.project-context')?.textContent?.includes('乙项目'));await pause(850);assert.match(await page.locator('.project-context').innerText(),/乙项目/);slowA=false;
