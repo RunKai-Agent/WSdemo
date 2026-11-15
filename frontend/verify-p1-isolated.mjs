@@ -21,7 +21,7 @@ try {
  await page.locator('#reader-title').waitFor();
  await page.getByText('未提取到文本',{exact:true}).waitFor();
  await page.getByText('导入失败',{exact:true}).waitFor();
- for(const selector of ['.project-nav [data-view=investigation]','.project-nav [data-view=relations]','.project-nav [data-view=reports]','.workspace-brand']){await page.locator(selector).first().click();await page.waitForTimeout(50)}
+ for(const selector of ['.project-nav [data-view=investigation]','.investigation-tabs [data-view=relations]','.project-nav [data-view=reports]','.back-to-projects']){await page.locator(selector).first().click();await page.waitForTimeout(50)}
  if(errors.length)throw Error(errors.join('; '));
  console.log('通过：隔离数据库，浏览器真实创建项目、上传PDF、PDF.js渲染、损坏文件失败提示及刷新后状态持久化、五视图导航。');
 } finally {await browser.close()}

@@ -10,7 +10,7 @@ try {
  const realCount=await page.locator('[data-open]').count();if(!realCount)throw Error('实际项目列表为空，无法核验数据');
  await page.locator('[data-open]').first().click();await page.locator('[data-file]').first().waitFor();
  await page.screenshot({path:'../artifacts/acceptance/p1-materials.png',fullPage:true});
- for(const selector of ['.project-nav [data-view=investigation]','.project-nav [data-view=relations]','.project-nav [data-view=reports]','.workspace-brand']){await page.locator(selector).first().click();await page.waitForTimeout(100)}
+ for(const selector of ['.project-nav [data-view=investigation]','.investigation-tabs [data-view=relations]','.project-nav [data-view=reports]','.back-to-projects']){await page.locator(selector).first().click();await page.waitForTimeout(100)}
  await page.route('**/api/cases/demo',route=>route.fulfill({json:{case:{id:'demo',name:'测试项目',created:'2026-01-01'},files:[{id:'abcdef123456',name:'测试.pdf',sha:'0000000000000000',kind:'.pdf'}],findings:[],runs:[],model_ready:false}}));
  await page.route('**/api/files/abcdef123456',route=>route.fulfill({status:200,contentType:'application/pdf',body:fs.readFileSync('../work/p1-preview.pdf')}));
  await page.evaluate(()=>{const el=document.querySelector('[data-open]');el?.setAttribute('data-open','demo')});

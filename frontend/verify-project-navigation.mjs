@@ -19,8 +19,8 @@ try{
  api=await request.newContext({baseURL:base});
  const create=async name=>{const r=await api.post('/api/cases',{data:{name}});assert.ok(r.ok());return (await r.json()).id};
  const a=await create('导航测试甲项目'),b=await create('导航测试乙项目');
- const uploaded=await api.post(`/api/cases/${b}/files`,{multipart:{files:{name:'测试材料.txt',mimeType:'text/plain',buffer:Buffer.from('导航布局测试材料')}}});assert.ok(uploaded.ok());
- for(let n=0;n<16;n++){const r=await api.post(`/api/cases/${b}/files`,{multipart:{files:{name:`长材料名称-${n}.txt`,mimeType:'text/plain',buffer:Buffer.from(`独立滚动材料 ${n}`)}}});assert.ok(r.ok())}
+ const uploaded=await api.post(`/api/cases/${b}/files`,{multipart:{files:{name:'很长的项目材料名称用于验证分屏与手机换行不会挤出操作按钮以及预览面板的边界测试.txt',mimeType:'text/plain',buffer:Buffer.from('导航布局测试材料')}}});assert.ok(uploaded.ok());
+ for(let n=0;n<16;n++){const r=await api.post(`/api/cases/${b}/files`,{multipart:{files:{name:n===15?'history.csv':`长材料名称-${n}.txt`,mimeType:'text/plain',buffer:Buffer.from(`独立滚动材料 ${n}`)}}});assert.ok(r.ok())}
  browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
  let signedIn=false,slowA=false;
@@ -47,12 +47,31 @@ try{
  const list=page.locator('.material-list');assert.equal(await list.evaluate(el=>getComputedStyle(el).overflowY),'auto');assert.ok(await list.evaluate(el=>el.scrollHeight>el.clientHeight));
  const sidebar=await page.locator('.materials-sidebar').boundingBox(),preview=await page.locator('.materials-preview').boundingBox();assert.ok(sidebar.x+sidebar.width<=preview.x);
  const chosen=page.locator('[data-file]').nth(10);const fileId=await chosen.getAttribute('data-file');await chosen.click();await page.locator('.preview-text').waitFor();
- await page.locator('#collapse-materials').click();assert.equal(await page.locator('.materials-sidebar').isVisible(),false);await page.locator('#expand-materials').click();assert.equal(await chosen.getAttribute('aria-current'),'true');
+ const beforeCollapse=await page.locator('.materials-preview').boundingBox();await page.locator('#collapse-materials').click();assert.equal(await page.locator('.materials-sidebar').isVisible(),true);assert.equal(await list.isVisible(),false);assert.equal(await page.locator('#collapse-materials').textContent(),'展开清单');assert.deepEqual(await page.locator('.materials-preview').boundingBox(),beforeCollapse);await page.locator('#collapse-materials').click();assert.equal(await chosen.getAttribute('aria-current'),'true');
  await page.reload();await page.locator('.preview-text').waitFor();assert.equal(await page.locator(`[data-file="${fileId}"]`).getAttribute('aria-current'),'true');
- for(const width of [1000,645]){await page.setViewportSize({width,height:900});const mediumList=await page.locator('.materials-sidebar').boundingBox(),mediumPreview=await page.locator('.materials-preview').boundingBox();assert.ok(mediumList.x+mediumList.width<=mediumPreview.x);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.ok((await page.locator('.material-name').first().boundingBox()).width>160);await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame)});await page.screenshot({path:`/private/tmp/ws-materials-${width}.png`,fullPage:false})}
+ for(const width of [1000,727,645]){await page.setViewportSize({width,height:900});const mediumList=await page.locator('.materials-sidebar').boundingBox(),mediumPreview=await page.locator('.materials-preview').boundingBox();assert.ok(mediumList.x+mediumList.width<=mediumPreview.x);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.ok((await page.locator('.material-name').first().boundingBox()).width>160);await page.evaluate(async()=>{scrollTo(0,0);await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame)});await page.screenshot({path:`/private/tmp/ws-materials-${width}.png`,fullPage:false})}
+ // First/last menu actions remain inside the scrollable list at split width.
+ const files=(await (await api.get(`/api/cases/${b}`)).json()).files;
+ for(const file of [files[0],files.at(-1)])assert.ok((await api.put(`/api/cases/${b}/files/${file.id}/role`,{data:{role:'history',bidder_id:''}})).ok());
+ await page.reload();await page.locator('.material-list').waitFor();await page.setViewportSize({width:727,height:680});
+ assert.equal(await page.locator('.workspace-brand').evaluate(el=>el.tagName),'DIV');
+ assert.ok(Math.abs((await page.locator('.materials-sidebar').boundingBox()).y-(await page.locator('.reader').boundingBox()).y)<1);
+ for(const menuWidth of [727,1440,390]){
+  await page.setViewportSize({width:menuWidth,height:680});if(menuWidth===390)await page.locator('#back-to-materials').click();
+ for(const index of [0,files.length-1]){
+  const row=page.locator('.material-row').nth(index),trigger=row.locator('summary'),action=row.getByRole('button',{name:'修改材料信息'});
+  await trigger.scrollIntoViewIfNeeded();await trigger.focus();const closedPosition=await trigger.evaluate(el=>{const a=el.getBoundingClientRect(),b=el.closest('.material-row').getBoundingClientRect();return {x:a.x-b.x,y:a.y-b.y}});await page.keyboard.press('Enter');await action.scrollIntoViewIfNeeded();assert.deepEqual(await trigger.evaluate(el=>{const a=el.getBoundingClientRect(),b=el.closest('.material-row').getBoundingClientRect();return {x:a.x-b.x,y:a.y-b.y}}),closedPosition);assert.notEqual(await trigger.locator('span').evaluate(el=>getComputedStyle(el).transform),'none');
+  const rect=await action.boundingBox(),bounds=await list.boundingBox();assert.ok(rect.x>=bounds.x&&rect.x+rect.width<=bounds.x+bounds.width&&rect.y>=bounds.y&&rect.y+rect.height<=bounds.y+bounds.height);
+  assert.equal(await page.evaluate(({x,y})=>document.elementFromPoint(x,y)?.tagName,{x:rect.x+rect.width/2,y:rect.y+rect.height/2}),'BUTTON');
+  await trigger.focus();await page.keyboard.press('Tab');assert.equal(await action.evaluate(el=>el===document.activeElement),true);await trigger.focus();await page.keyboard.press('Enter');assert.equal(await action.isVisible(),false);
+ }
+ }
+ assert.equal(await page.locator('.material-row').nth(1).locator('.material-menu').count(),0);
+ await page.locator('.material-row').last().locator('summary').click();await page.locator('.material-row').last().getByRole('button',{name:'修改材料信息'}).click();await page.locator('#role-dialog').waitFor({state:'visible'});await page.locator('#role-cancel').click();
+ await page.setViewportSize({width:727,height:680});await page.locator(`[data-file="${fileId}"]`).click();
  await page.setViewportSize({width:390,height:844});await page.locator('#back-to-materials').click();assert.equal(await page.locator('.materials-sidebar').isVisible(),true);assert.equal(await page.locator('.materials-preview').isVisible(),false);await page.locator(`[data-file="${fileId}"]`).click();assert.equal(await page.locator('.materials-sidebar').isVisible(),false);await page.locator('.preview-text').waitFor();await page.reload();await page.locator('#back-to-materials').waitFor();assert.equal(await page.locator('.materials-sidebar').isVisible(),false);await page.locator('#back-to-materials').click();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.ok((await page.locator('.material-name').first().boundingBox()).width>160);
  for(const link of await page.locator('.project-nav-link').all()){const rect=await link.boundingBox();assert.ok(rect.x>=0&&rect.x+rect.width<=390)}
  await page.locator('.back-to-projects').click();const button=await page.locator(`[data-open="${b}"]`).boundingBox();assert.ok(button.x>=0&&button.x+button.width<=390);
- assert.deepEqual(errors,[]);console.log('PASS project navigation: login return, deep link, refresh, back/forward, keyboard skip, project drafts, slow response isolation, material split at 1440/1000/645, independent list scroll, collapse/reopen, file selection and refresh, relations deep links, mobile reader return and project actions.');
+ assert.deepEqual(errors,[]);console.log('PASS project navigation: login return, deep link, refresh, back/forward, keyboard skip, project drafts, slow response isolation, material split at 1440/1000/727/645; first/last inline menus at 727×680/1440/390; keyboard and real action; stable collapse, independent list scroll, collapse/reopen, file selection and refresh, relations deep links, mobile reader return and project actions.');
 }finally{if(browser)await browser.close();if(api)await api.dispose();if(server.exitCode===null){server.kill('SIGTERM');await new Promise(r=>server.once('exit',r))}rmSync(root,{recursive:true,force:true})}
