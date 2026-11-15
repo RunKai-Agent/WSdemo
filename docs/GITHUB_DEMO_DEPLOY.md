@@ -149,3 +149,10 @@ sudo journalctl --namespace=biaozheng -u biaozheng -n 60 --no-pager
 - 本次GitHub连接器未能读取该仓库元数据，不能据此判断仓库可见性；请在GitHub设置中确认Private。本次没有修改仓库权限或创建云端密钥。
 
 参考：[GitHub只读Deploy key说明](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)、[GitHub SSH主机指纹](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)、[Node官方下载](https://nodejs.org/en/download)。
+
+
+## 依赖源安装失败后的重试（2026-11-15修复）
+
+若出现`jiter==0.19.0`找不到分发，先推送本次修复，再在服务器执行`sudo bash /opt/biaozheng-source/deploy/github-update.sh`。新脚本使用Ubuntu的`/usr/bin/python3.12`创建新项目虚拟环境，并在该环境内升级pip、显式选择官方`https://pypi.org/simple`；不继承全局pip.conf、PIP_INDEX_URL、PIP_EXTRA_INDEX_URL等安装源覆盖。
+
+官方版本未降级，现有账号、模型配置、材料和旧项目无需删除。需要自定义HTTPS镜像时，管理员可显式设置`BIAOZHENG_PIP_INDEX_URL`，地址不能包含认证信息；镜像必须具有全部锁定版本。此次已通过全部74包的Linux CP312 x86_64二进制解析和下载验证，云端仍以实际重试结果为准。
