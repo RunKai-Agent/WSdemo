@@ -1,10 +1,11 @@
+import {candidateSentence} from './investigation_copy';
 // Operator-facing facts derived only from this group's saved calculation.
 export type CardFact={text:string,excerpt?:string,sources:string[]};
 export function cardSummary(g:any){
  const m=g.metrics||{},coverage=g.coverage||{},c=g.contract||{},items=g.findings_candidates||[];
  const gaps=new Set<string>(),limits=new Set<string>(),annotations=new Set<string>();
  const facts:CardFact[]=[];
- const refs=(x:any)=>Array.from(new Set<string>([...(x.evidence_ids||[]),...(x.sources||[]),x.source,x.document,x.template].filter(Boolean)));
+ const refs=(x:any)=>Array.from(new Set<string>([...(x.evidence_ids||[]),...(x.sources||[]),...(x.items||[]).flatMap((row:any)=>[row.a_source,row.b_source]),x.source,x.document,x.template].filter(Boolean)));
  const add=(text:string,x:any,excerpt?:string)=>{if(text)facts.push({text,excerpt,sources:refs(x)})};
  for(const x of items){
   const subjects=(x.subjects||[]).join('、');
@@ -12,17 +13,17 @@ export function cardSummary(g:any){
    const loc=(rows:any[])=>Array.from(new Set((rows||[]).map(r=>r.location?.page?'第'+r.location.page+'页':r.location?.line?'第'+r.location.line+'行':'').filter(Boolean))).slice(0,3).join('、');
    const a=loc(x.left_sources),b=loc(x.right_sources),where=a||b?`（材料一${a||'原文'}；材料二${b||'原文'}）`:'';
    const sourceIds=[x.left||x.left_sources?.[0]?.source,x.right||x.right_sources?.[0]?.source].filter(Boolean);
-   add(`两份材料存在${x.length?x.length+'字':''}相同正文${where}`,{...x,sources:sourceIds.length?sourceIds:x.sources},x.text||x.normalized_text);
+   add(candidateSentence(g,x)+where,{...x,sources:sourceIds.length?sourceIds:x.sources},x.text||x.normalized_text);
   }
-  else if(g.tool==='analyze_quote_pattern'&&x.patterns?.length)add('两份报价呈现'+x.patterns.join('、'),x);
+  else if(g.tool==='analyze_quote_pattern'&&x.patterns?.length)add(candidateSentence(g,x),x);
   else if(x.relation){
    const names=Array.from(new Set((x.subject_names||[]).filter(Boolean))).join('、');
    const relation:Record<string,string>={identifier_match:'已核验的身份编号一致',name_match_needs_review:`人员姓名相同${names?'（'+names+'）':''}，尚未核实是否同一人`,platform_subject_match:'导入记录使用相同主体标识',shared_account_needs_review:'办理记录使用相同账号'};
-   add((subjects?subjects+'：':'')+(relation[x.relation]||x.interpretation||'人员记录存在关联'),x);
+   add(candidateSentence(g,x)||(subjects?subjects+'：':'')+(relation[x.relation]||x.interpretation||'人员记录存在关联'),x);
   }else if(x.owner_bidder_id&&x.mentioned_bidder_id)add(`${x.owner_bidder_id}的${x.field||'正文'}出现${x.mentioned_bidder_id}${x.field?'的信息':'的名称'}`,x,x.context);
-  else if(g.tool==='screen_history'&&x.indicators){const names:Record<string,string>={R028:'存在相同报价',R024:'存在接近中标价的报价'};const facts=Object.entries(names).filter(([key])=>key in x.indicators).map(([,label])=>label);if(facts.length)add('历史项目 '+(x.project_id||'未标明')+'：'+facts.join('、'),x)}
+  else if(g.tool==='screen_history'&&x.indicators){const names:Record<string,string>={R028:'存在相同报价',R024:'存在接近中标价的报价'};const facts=Object.entries(names).filter(([key])=>key in x.indicators).map(([,label])=>label);if(facts.length)add(candidateSentence(g,x),x)}
   else if(x.pattern==='repeated_award_rotation')add(subjects+'：在可比历史项目中重复轮流中标',x);
-  else if((x.field||x.kind)&&x.value!=null)add(`${subjects?subjects+'：':''}${x.field||x.kind}相同：${x.value}`,x);
+  else if((x.field||x.kind)&&x.value!=null)add(candidateSentence(g,x),x);
   else if(x.interpretation||x.reason||x.title)add(x.interpretation||x.reason||x.title,x);
  }
  if(g.tool==='analyze_quote_pattern'){

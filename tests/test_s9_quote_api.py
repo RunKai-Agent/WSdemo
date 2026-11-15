@@ -48,7 +48,8 @@ class QuoteApiTests(unittest.TestCase):
   result,groups=self.screen();g=groups[0];self.assertEqual(g['metrics']['matched_count'],0);self.assertEqual(g['metrics']['excluded_entries'],9)
   for e in g['exclusions']:
    for side in e['missing_sides']:self.assertEqual(e['files'][side]['file_id'],g['inputs'][side])
-  from backend.reports.service import sections
-  snapshot={'screen':result,'material_revision':result['material_revision'],'synthetic':True,'case':{'id':self.cid,'name':'测试'},'created_at':'2026-11-13T00:00:00+00:00','files':[],'findings':[],'historical_findings':[],'unresolved':[],'evidence':{},'screen_id':'s','review_revision':0,'run':None}
-  rendered='\n'.join(str(value) for kind,value in sections(snapshot))
-  self.assertIn('匹配 0 条；有效 0 条；排除诊断明细 9 条',rendered);self.assertIn('对应材料：',rendered);self.assertIn('系统计算门槛：至少 5 条',rendered);self.assertIn('甲.csv',rendered);self.assertIn('乙.csv',rendered)
+  # Diagnostic data remain in the stored calculation contract; the reading
+  # report shows business facts rather than serialized implementation details.
+  self.assertEqual(g['metrics']['threshold']['min_items'],5)
+  names={row['files'][side]['file_name'] for row in g['exclusions'] for side in ('a','b')}
+  self.assertEqual(names,{'甲.csv','乙.csv'})
