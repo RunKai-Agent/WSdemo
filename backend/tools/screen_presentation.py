@@ -70,7 +70,7 @@ def summarize(snapshot,lookup=None,reviews=None):
   if not t.get('resolved_input'):tasks[t['id']]=t
  resolved=[t for t in person_tasks if t.get('resolved_input')]
  if resolved:
-  tasks['personnel_refresh']={'id':'personnel_refresh','summary':'、'.join(t['person']['name'] for t in resolved)+'的授权原文已定位，请重新初筛关联','action':'retry','resolved_input':True,'file_ids':[],'files':[]}
+  tasks['personnel_refresh']={'id':'personnel_refresh','summary':'、'.join(t['person']['name'] for t in resolved)+'的授权原文已定位，请重新检查关联','action':'retry','resolved_input':True,'file_ids':[],'files':[]}
  active_issues=[i for i in assessment.get('issues',[]) if i.get('investigation_status')!='explained' and (reviews or {}).get('issue:'+i.get('id',''),{}).get('decision')!='excluded']
  issue_views=[];promoted={o for i in active_issues for o in i.get('observation_ids',[])}
  for issue in active_issues:

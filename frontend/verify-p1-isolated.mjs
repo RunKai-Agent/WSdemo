@@ -18,10 +18,10 @@ try {
  await page.locator('#upload').setInputFiles({name:'损坏.pdf',mimeType:'application/pdf',buffer:Buffer.from('not a pdf')});
  await page.getByText('导入失败',{exact:true}).waitFor();
  await page.reload({waitUntil:'networkidle'});
- await page.locator('[data-open]').first().click();
+ await page.locator('#reader-title').waitFor();
  await page.getByText('未提取到文本',{exact:true}).waitFor();
  await page.getByText('导入失败',{exact:true}).waitFor();
- for(const name of ['调查工作台','主体关系','调查报告','调查项目']){await page.getByRole('button',{name}).first().click();await page.waitForTimeout(50)}
+ for(const selector of ['.project-nav [data-view=investigation]','.project-nav [data-view=relations]','.project-nav [data-view=reports]','.workspace-brand']){await page.locator(selector).first().click();await page.waitForTimeout(50)}
  if(errors.length)throw Error(errors.join('; '));
  console.log('通过：隔离数据库，浏览器真实创建项目、上传PDF、PDF.js渲染、损坏文件失败提示及刷新后状态持久化、五视图导航。');
 } finally {await browser.close()}

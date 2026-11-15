@@ -15,6 +15,19 @@ def common_header(text):
   return bool(re.fullmatch(r'(?:[^:：\n]{0,70}投标文件|施工组织关键方案说明)(?:[（(]合成演示[）)])?',line))
  return bool(lines) and all(known(line) for line in lines)
 
+def candidate_summary(tool,item):
+ if item.get('title') or item.get('interpretation') or item.get('reason'):
+  return item.get('title') or item.get('interpretation') or item['reason']
+ if tool=='screen_history' and item.get('indicators'):
+  names={'R028':'存在相同报价','R024':'存在接近中标价的报价'}
+  facts=[label for key,label in names.items() if key in item['indicators']]
+  if facts:return '历史项目 '+str(item.get('project_id','未标明'))+'：'+'、'.join(facts)
+ if item.get('field') and item.get('value') is not None:
+  return str(item['field'])+'相同：'+str(item['value'])
+ if item.get('kind') and item.get('value') is not None:
+  return str(item['kind'])+'相同：'+str(item['value'])
+ return '待核查记录（未提供具体说明）'
+
 def details(snapshot,lookup=None,reviews=None):
  lookup=lookup or (lambda eid:None)
  rows=[];people=[];reviews=reviews or {}
@@ -32,7 +45,7 @@ def details(snapshot,lookup=None,reviews=None):
    if obs.get('issue_id'):review=reviews.get('issue:'+obs['issue_id'],review)
    decision=review.get('decision')
    category='excluded' if decision=='excluded' else 'clue' if decision in ('confirmed','needs_more') else 'explained' if explained else 'issue' if obs.get('status')=='supported_for_review' else 'general' if general else 'clue'
-   rows.append({'id':oid,'tool':g['tool'],'group_index':gi,'candidate_index':ci,'category':category,'manual_review':review,'reason':('人工排除：'+review.get('note','')) if decision=='excluded' else '调查已有正常解释' if explained else '本段相同内容仅涉及材料标题、项目基本信息或投标人字段，不含实质方案内容' if general else '存在相同正文，尚需核查共同来源及自主编制情况' if g['tool']=='compare_documents' else '','evidence_ids':sources,'summary':(str(item.get('length',len(item.get('text',''))))+'字相同正文') if g['tool']=='compare_documents' else item.get('title') or item.get('interpretation') or item.get('reason') or '记录存在关联','excerpt':item.get('text',''),'subjects':[p.get('bidder','') for p in g.get('contract',{}).get('parties',[])]})
+   rows.append({'id':oid,'tool':g['tool'],'group_index':gi,'candidate_index':ci,'category':category,'manual_review':review,'reason':('人工排除：'+review.get('note','')) if decision=='excluded' else '调查已有正常解释' if explained else '本段相同内容仅涉及材料标题、项目基本信息或投标人字段，不含实质方案内容' if general else '存在相同正文，尚需核查共同来源及自主编制情况' if g['tool']=='compare_documents' else '','evidence_ids':sources,'summary':(str(item.get('length',len(item.get('text',''))))+'字相同正文') if g['tool']=='compare_documents' else candidate_summary(g['tool'],item),'excerpt':item.get('text',''),'subjects':[p.get('bidder','') for p in g.get('contract',{}).get('parties',[])]})
   if g['tool'] not in ('screen_bid_handlers','screen_management_members'):continue
   for x in g.get('exclusions',[]):
    if x.get('relation')=='identifier_conflict':continue
@@ -51,7 +64,7 @@ def details(snapshot,lookup=None,reviews=None):
    field_sources={**(source or {}).get('field_sources',{}),**x.get('field_sources',{})}
    missing=[k for k in missing if not known.get(k) or (k=='principal' and known[k]!=person.get('bidder_id'))]
    texts=[FIELD_NAMES.get(k,k) for k in missing]
-   summary=f"{person.get('bidder_id','投标人未确认')} · {person.get('name','姓名未识别')}（{person.get('role','办理人')}）：请核对并关联"+'、'.join(texts)+'的原文' if missing else f"{person.get('bidder_id','')} · {person.get('name','')}：授权原文已定位，旧结果尚未关联，请重新初筛"
+   summary=f"{person.get('bidder_id','投标人未确认')} · {person.get('name','姓名未识别')}（{person.get('role','办理人')}）：请核对并关联"+'、'.join(texts)+'的原文' if missing else f"{person.get('bidder_id','')} · {person.get('name','')}：授权原文已定位，旧结果尚未关联，请重新检查"
    people.append({'id':digest([g['tool'],person,sources,missing]),'summary':summary,'person':person,'source_id':sources[0] if sources else '', 'file_id':(source or {}).get('file_id',''),'missing_fields':missing,'resolved_input':not bool(missing),'record_id':x.get('record_id'),'known_fields':known,'field_sources':field_sources,'action':'personnel' if missing else 'retry','file_ids':[],'files':[]})
  return rows,people
 

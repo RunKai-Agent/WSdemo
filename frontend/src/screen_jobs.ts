@@ -7,6 +7,7 @@ export class ScreenJobs {
  constructor(private api:Api, private changed:()=>void,private finished:(result:any)=>Promise<void>,private failed:(message:string)=>void){}
  private active(){return this.job && ['queued','running'].includes(this.job.status)}
  private clear(){if(this.timer)clearTimeout(this.timer);this.timer=null}
+ dispose(){++this.generation;this.clear();this.caseId='';this.job=null}
  async restore(caseId:string,notify=true){const generation=++this.generation;this.clear();this.caseId=caseId;this.job=null;const job=await this.api(`/api/cases/${caseId}/screen/jobs/latest`);if(generation!==this.generation)return;this.job=job;if(notify)this.changed();if(this.active())this.schedule(generation)}
  async start(caseId:string){
   const generation=++this.generation;this.clear();this.caseId=caseId;
@@ -29,13 +30,13 @@ export class ScreenJobs {
  }
  html(){
   const j=this.job;if(!j)return '';
-  const labels:Record<string,string>={queued:'初筛排队中',running:'初筛进行中',cancelled:'初筛已取消',paused:'初筛已暂停',failed:'初筛未完成',completed:'初筛已完成'};
+  const labels:Record<string,string>={queued:'检查排队中',running:'检查进行中',cancelled:'检查已取消',paused:'检查已暂停',failed:'检查未完成',completed:'检查已完成'};
   const progress=Math.round(100*j.completed_batches/Math.max(1,j.total_batches));
   const resumable=['cancelled','paused','failed'].includes(j.status)&&!j.stale;
-  return `<div class="card mb-3" id="screen-job-status" role="status"><div class="card-body"><h3 class="card-title mb-3">任务记录</h3><div class="d-flex justify-content-between align-items-center"><strong>${labels[j.status]||'初筛任务'}</strong><span>${j.completed_batches} / ${j.total_batches||'待规划'} 批次</span></div>${j.status==='completed'?'<p class="mt-2 mb-0">全部批次已处理</p>':`<p class="mt-2 mb-0">${j.contract?.label||'处理状态待确认'}</p>`}<div class="progress mt-2" role="progressbar" aria-label="初筛进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-bar" style="width:${progress}%"></div></div><div class="mt-2 text-secondary">${j.stale?'材料或规则已变化，请重新初筛。':this.active()?'已完成批次会保存，可离开页面后继续查看。':resumable?'已完成批次已保存，可继续执行。':j.status==='failed'?'任务未完成，请重新初筛。':''}</div>${this.active()&&j.id?'<button class="btn btn-sm btn-outline-secondary mt-2" id="screen-job-cancel">取消初筛</button>':''}${resumable?'<button class="btn btn-sm btn-outline-primary mt-2" id="screen-job-resume">继续初筛</button>':''}</div></div>`;
+  return `<div class="card mb-3" id="screen-job-status" role="status"><div class="card-body"><h3 class="card-title mb-3">当前任务</h3><div class="d-flex justify-content-between align-items-center"><strong>${labels[j.status]||'检查任务'}</strong><span>${j.completed_batches} / ${j.total_batches||'待规划'} 批次</span></div>${j.status==='completed'?'':`<p class="mt-2 mb-0">${j.contract?.label?.replace(/初筛/g,'检查')||'处理状态待确认'}</p>`}<div class="progress mt-2" role="progressbar" aria-label="检查进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-bar" style="width:${progress}%"></div></div><div class="mt-2 text-secondary">${j.stale?'材料或规则已变化，请重新检查。':this.active()?'已完成批次会保存，可离开页面后继续查看。':resumable?'已完成批次已保存，可继续执行。':j.status==='failed'?'任务未完成，请重新检查。':''}</div>${this.active()&&j.id?'<button class="btn btn-sm btn-outline-secondary mt-2" id="screen-job-cancel">取消检查</button>':''}${resumable?'<button class="btn btn-sm btn-outline-primary mt-2" id="screen-job-resume">继续检查</button>':''}</div></div>`;
  }
  bind(){
-  const button=document.querySelector<HTMLButtonElement>('#run-screen');if(button){button.disabled=Boolean(this.active());button.textContent=this.active()?'初筛进行中…':this.job?'重新初筛':'规则初筛'}
+  const button=document.querySelector<HTMLButtonElement>('#run-screen');if(button){button.disabled=Boolean(this.active());button.textContent=this.active()?'检查进行中…':this.job?'重新检查':'开始检查'}
   document.querySelector('#screen-job-cancel')?.addEventListener('click',()=>void this.action('cancel'));
   document.querySelector('#screen-job-resume')?.addEventListener('click',()=>void this.action('resume'));
  }

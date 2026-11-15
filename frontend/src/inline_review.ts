@@ -7,5 +7,5 @@ export function matchingFinding(findings:any[],tool:string,item:any){
 export function inlineReview(f:any,esc:(x:any)=>string){
  if(!f)return '';
  const r=f.reviews?.at(-1),labels:Record<string,string>={confirmed:'确认线索',excluded:'排除线索',needs_more:'需补充'};
- return `<div class="inline-review" data-inline-review="${esc(f.id)}">${r?`<p>最近复核：${esc(labels[r.decision]||r.decision)}${r.note?' · '+esc(r.note):''}</p>`:''}<div class="result-actions">${f.stale?'':`<button class="btn btn-sm btn-outline-primary" data-version-review="${esc(f.id)}">复核此项</button>`}<button class="btn btn-sm btn-link" data-version-history="${esc(f.finding_id)}">版本与复核历史</button></div></div>`;
+ return `<div class="inline-review" data-inline-review="${esc(f.id)}">${r?`<p>最近复核：${esc(labels[r.decision]||r.decision)}${r.note?' · '+esc(r.note):''}</p>`:''}<div class="result-actions">${f.stale?'':`<button class="btn btn-sm btn-outline-primary" data-version-review="${esc(f.id)}">复核此项</button>`}<button class="btn btn-sm btn-link" data-version-history="${esc(f.finding_id)}">以往结果与复核</button></div></div>`;
 }

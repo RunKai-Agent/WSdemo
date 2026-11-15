@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,KeepTogether
+from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,KeepTogether,PageBreak
 from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_CENTER
@@ -84,8 +84,6 @@ def sections(s):
  local_time=datetime.fromisoformat(s['created_at']).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M:%S')
  yield ('p',f"项目：{s['case']['name']} | 材料版本：{s['material_revision']} | 快照时间：{local_time}（北京时间）")
  yield ('p','本报告为线索辅助研判，不构成串通或违法认定；应结合原件和人工调查复核。')
- yield ('h','一、范围与材料')
- for f in s['files']:yield ('p',f"{f['name']} | {f['role']} | {f['bidder_id'] or '未绑定主体'} | SHA-256 {f['sha']}")
  assessment=s['screen'].get('assessment')
  if assessment:
   from backend.tools.operator_details import present
@@ -93,19 +91,21 @@ def sections(s):
   if not view:
    from backend.tools.screen_presentation import summarize
    view=summarize(s['screen'])
-  yield ('h','二、规则初筛结果')
+  yield ('h','本次发现与待办')
   yield ('p','规则初筛已完成')
-  yield ('p',f"问题 {view['issue_count']} 项 · 线索 {view['clue_count']} 项 · 缺口 {view['gap_count']} 项"+(' · 无异常' if not view['issue_count'] and not view['clue_count'] and not view['gap_count'] else ''))
+  yield ('p',f"发现问题 {view['issue_count']} 项 · 待核查线索 {view['clue_count']} 项 · 待补充或核对 {view['gap_count']} 项"+(' · 本次初筛未列出待处理事项' if not view['issue_count'] and not view['clue_count'] and not view['gap_count'] else ''))
   for issue in view['issues']:
    yield ('sub',issue['summary'])
    if issue.get('lot_id'):yield ('p','标段：'+issue['lot_id'])
    for eid in issue['evidence_ids']:
     e=s['evidence'][eid];yield ('e',f"[{eid}] {location(e)}：{e['excerpt']}")
-  for clue in view['clues']:yield ('p','线索：'+clue['summary'])
+  for clue in view['clues']:
+   yield ('p','线索：'+clue['summary'])
+   for eid in clue.get('evidence_ids',[]):
+    if eid in s['evidence']:yield ('e',f"来源 [{eid}] {location(s['evidence'][eid])}")
   for task in view['tasks']:yield ('p','待处理：'+task['summary'])
- yield ('appendix_begin','检查记录、观察和人工复核（不计入重点问题）')
  if assessment and assessment.get('hypotheses'):
-  yield ('h','Agent逐项调查结果')
+  yield ('h','AI 深度调查结果')
   statuses={'supported':'事实得到支持','explained':'已有正常解释','needs_materials':'等待具体材料','incomplete':'未完成','pending':'待调查'}
   for h in assessment['hypotheses']:
    yield ('sub',statuses.get(h['status'],h['status'])+'：'+h['statement'])
@@ -113,8 +113,17 @@ def sections(s):
    for gap in h.get('unresolved',[]):yield ('p','待核实：'+gap)
    for eid in dict.fromkeys(h.get('support',[])+h.get('counterevidence',[])):
     if eid in s['evidence']:yield ('p','依据：'+location(s['evidence'][eid]))
+ if not assessment or not assessment.get('hypotheses'):
+  run=s.get('run')
+  run_labels={'completed':'调查已完成，未保存逐项结论','failed':'调查未完成','waiting_input':'等待补充材料','running':'调查进行中','queued':'等待调查','cancelled':'调查已取消','recoverable':'调查待继续','partial':'调查未完成'}
+  yield ('h','AI 深度调查')
+  yield ('p',run_labels.get(run['status'],'调查未完成') if run else '尚未开展深度调查')
+ yield ('h','本次使用的材料')
+ roles={'bid':'投标文件','quote':'报价材料','tender_template':'招标模板','history':'历史投标记录','supplement':'补充材料','unconfirmed':'用途未确认'}
+ for f in s['files']:yield ('p',f"{f['name']} | {roles.get(f['role'],f['role'])} | {f['bidder_id'] or ('未绑定投标人' if f['role'] in ('bid','quote') else '项目材料')}")
+ yield ('appendix_begin','查看检查明细、原文与人工复核')
  yield ('h','检查记录与覆盖范围')
- yield ('p','结果契约：'+str(s['screen'].get('contract_version','legacy'))+('；状态与页面使用同一摘要。' if s['screen'].get('contract_version')==VERSION else '；历史契约覆盖语义未知，未按新语义回填。'))
+ yield ('p','检查记录版本：'+str(s['screen'].get('contract_version','legacy'))+('。' if s['screen'].get('contract_version')==VERSION else '；此历史结果未记录完整检查范围。'))
  for group in s['screen']['results']:
   yield ('p',f"{LABELS.get(group['tool'],group['tool'])}：{render_summary(group)}。")
   contract=result_summary(group)
@@ -158,7 +167,7 @@ def sections(s):
  for w in s['screen'].get('warnings',[]):yield ('p','材料缺口：'+str(w))
  for item in s['unresolved']:yield ('p',f"待重新核查的旧线索：{LABELS.get(item['kind'],item['kind'])}，线索编号 {item['id']}，上次材料版本 {item['last_revision']}。")
  if s['screen'].get('snapshot_key'):yield ('p','完整重复内容及全部位置采用不可变快照分页目录保存，代表片段不等于所有位置。目录：/api/cases/'+s['case']['id']+'/screen/snapshots/'+s['screen']['snapshot_key']+'/groups')
- yield ('h','三、线索、证据及复核')
+ yield ('h','线索、原文与复核')
  if not s['findings'] and not assessment:yield ('p','当前没有可展示的证据化候选；这不代表不存在风险。')
  printed=set()
  for i,v in enumerate(s['findings'],1):
@@ -191,14 +200,15 @@ def sections(s):
    for r in v['reviews']:yield ('p',f"人工复核：{DECISIONS.get(r['decision'],r['decision'])}；{r['note'] or '无说明'}；{r['created_at']}")
   else:yield ('p','人工复核：本版本尚未复核。')
  if s.get('historical_findings'):
-  yield ('h','历史契约复核（不计入本次候选）')
+  yield ('h','历史复核记录（不计入本次线索）')
   for old in s['historical_findings']:
-   yield ('p','历史材料版本 '+str(old['material_revision'])+'；原复核记录保留，未按新契约重新解释。')
+   yield ('p','历史材料版本 '+str(old['material_revision'])+'；原复核记录保留。')
    for r in old['reviews']:yield ('p',f"历史人工复核：{DECISIONS.get(r['decision'],r['decision'])}；{r['note'] or '无说明'}。")
- yield ('appendix_end','')
- yield ('h','四、快照及局限')
+ yield ('h','报告留存记录')
+ for f in s['files']:yield ('p',f"原件校验：{f['name']} | SHA-256 {f['sha']}")
  yield ('p',f"初筛记录：{s['screen_id']}；人工复核序号：{s['review_revision']}；Agent任务：{s['run']['id'] if s['run'] else '未关联'}。")
  yield ('p','证据基于报告生成时的材料版本和原件哈希；模型未参与事实生成。后续材料或复核变化不会改写本报告。')
+ yield ('appendix_end','')
 
 def redact_snapshot(value):
  if isinstance(value,dict):return {key:redact_snapshot(item) for key,item in value.items()}
@@ -210,7 +220,7 @@ def render_html(s,hash_):
  for typ,text in sections(s):
   if typ=='appendix_begin':parts.append('<details><summary>'+html.escape(text)+'</summary>');continue
   if typ=='appendix_end':parts.append('</details>');continue
-  tag={'title':'h1','h':'h2','sub':'h3','p':'p','e':'p'}[typ];line=html.escape(redact_identifiers(text))
+  tag={'title':'h1','h':'h2','sub':'h3','p':'p','e':'p'}[typ];line=html.escape(redact_identifiers(re.sub(r'^来源 \[[a-f0-9]{24}\] ', '来源：', text)))
   if typ=='e':
    match=re.search(r'\[([a-f0-9]{24})\]',text)
    if match:
@@ -228,7 +238,11 @@ def render_pdf(s,hash_):
   'p':ParagraphStyle('body',fontName='ReportChinese',fontSize=9,leading=15,wordWrap='CJK',spaceAfter=5),
   'e':ParagraphStyle('evidence',fontName='ReportChinese',fontSize=8,leading=13,wordWrap='CJK',leftIndent=10,spaceAfter=5)}
  buf=io.BytesIO();doc=SimpleDocTemplate(buf,pagesize=A4,rightMargin=45,leftMargin=45,topMargin=48,bottomMargin=48,title='线索调查报告')
- story=[Paragraph(html.escape(redact_identifiers(text)).replace('\n','<br/>'),styles.get(typ,styles['h'])) for typ,text in sections(s) if typ!='appendix_end']
+ story=[]
+ for typ,text in sections(s):
+  if typ=='appendix_end':continue
+  if typ=='appendix_begin':story.append(PageBreak())
+  story.append(Paragraph(html.escape(redact_identifiers(re.sub(r'^来源 \[[a-f0-9]{24}\] ', '来源：', text))).replace('\n','<br/>'),styles.get(typ,styles['h'])))
  story.append(Spacer(1,10));story.append(Paragraph('快照 SHA-256：'+hash_,styles['e']))
  def footer(canvas,doc):
   canvas.setFont('ReportChinese',8);canvas.setFillColor(colors.HexColor('#77818d'));canvas.drawString(45,27,'线索辅助研判 · 需人工复核');canvas.drawRightString(A4[0]-45,27,str(doc.page))

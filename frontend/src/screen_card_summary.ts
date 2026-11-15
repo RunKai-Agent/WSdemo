@@ -20,6 +20,7 @@ export function cardSummary(g:any){
    const relation:Record<string,string>={identifier_match:'已核验的身份编号一致',name_match_needs_review:`人员姓名相同${names?'（'+names+'）':''}，尚未核实是否同一人`,platform_subject_match:'导入记录使用相同主体标识',shared_account_needs_review:'办理记录使用相同账号'};
    add((subjects?subjects+'：':'')+(relation[x.relation]||x.interpretation||'人员记录存在关联'),x);
   }else if(x.owner_bidder_id&&x.mentioned_bidder_id)add(`${x.owner_bidder_id}的${x.field||'正文'}出现${x.mentioned_bidder_id}${x.field?'的信息':'的名称'}`,x,x.context);
+  else if(g.tool==='screen_history'&&x.indicators){const names:Record<string,string>={R028:'存在相同报价',R024:'存在接近中标价的报价'};const facts=Object.entries(names).filter(([key])=>key in x.indicators).map(([,label])=>label);if(facts.length)add('历史项目 '+(x.project_id||'未标明')+'：'+facts.join('、'),x)}
   else if(x.pattern==='repeated_award_rotation')add(subjects+'：在可比历史项目中重复轮流中标',x);
   else if((x.field||x.kind)&&x.value!=null)add(`${subjects?subjects+'：':''}${x.field||x.kind}相同：${x.value}`,x);
   else if(x.interpretation||x.reason||x.title)add(x.interpretation||x.reason||x.title,x);
@@ -63,7 +64,7 @@ export function cardSummary(g:any){
   // Legacy data lacking a specific reason must not be presented as no anomaly.
   limits.add('本次未保存可用的检查结论，请重新检查');
  }
- const label=failed?'检查失败':facts.length?'发现线索':gaps.size?'待补充或核对':limits.size?'未形成结论':mixedChecked?'字段检查完成':'无异常';
+ const label=failed?'检查失败':facts.length?'发现线索':gaps.size?'待补充或核对':limits.size?'未形成结论':mixedChecked?'字段检查完成':'未发现待核查线索';
  const metrics:any={};
  const take=(src:any,keys:string[])=>{for(const k of keys)if(src[k]!=null)metrics[k]=src[k]};
  if(g.tool==='compare_documents'){take(m,['a','b']);if(c.candidate_count!=null)metrics.candidate_count=c.candidate_count}
