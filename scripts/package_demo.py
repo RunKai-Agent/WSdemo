@@ -13,7 +13,7 @@ def main():
   for name in ('backend','skills','third_party'):
    shutil.copytree(root/name,stage/name,ignore=shutil.ignore_patterns('__pycache__','*.pyc','.DS_Store','.env','.git'))
   (stage/'frontend').mkdir();shutil.copytree(dist,stage/'frontend/dist');(stage/'static').mkdir();(stage/'scripts').mkdir();(stage/'scripts/__init__.py').touch()
-  for name in ('configure_demo.py','configure_demo_runtime.py','demo_preflight.py'):
+  for name in ('configure_demo.py','configure_demo_runtime.py','demo_preflight.py','install_demo_dependencies.py'):
    shutil.copy2(root/'scripts'/name,stage/'scripts'/name)
   for name in ('requirements-lock.txt','requirements.txt','LICENSE','NOTICE'):
    if (root/name).is_file():shutil.copy2(root/name,stage/name)

@@ -10,7 +10,7 @@ source /etc/os-release
 available=$(df --output=avail -k /opt | tail -1)
 (( available > 5*1024*1024 )) || { echo '至少需要5GiB可用空间'; exit 1; }
 apt-get update
-apt-get install -y python3 python3-venv python3-dev build-essential libgomp1 libreoffice-writer fonts-noto-cjk ca-certificates
+apt-get install -y python3 python3.12-venv python3.12-dev build-essential libgomp1 libreoffice-writer fonts-noto-cjk ca-certificates
 id biaozheng >/dev/null 2>&1 || useradd --system --home /var/lib/biaozheng --create-home --shell /usr/sbin/nologin biaozheng
 install -d -m 750 -o root -g biaozheng /opt/biaozheng /opt/biaozheng/releases /etc/biaozheng
 install -d -m 700 -o biaozheng -g biaozheng /var/lib/biaozheng/data
@@ -53,8 +53,8 @@ for name,digest in manifest.items():
  p=root/name
  if not p.is_relative_to(root) or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:raise SystemExit('部署包校验失败')
 PY
-python3 -m venv "$release/.venv"
-"$release/.venv/bin/python" -m pip install --no-cache-dir -r "$release/requirements-lock.txt"
+/usr/bin/python3.12 -m venv "$release/.venv"
+"$release/.venv/bin/python" "$release/scripts/install_demo_dependencies.py" --lock "$release/requirements-lock.txt"
 ln -s /var/lib/biaozheng/data "$release/data"
 ln -s /etc/biaozheng/demo.env "$release/.env"
 cd "$release"
