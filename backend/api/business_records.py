@@ -144,6 +144,18 @@ def bump(conn,case_id):
     conn.execute('INSERT INTO business_event_revisions(case_id,revision) VALUES(?,1) ON CONFLICT(case_id) DO UPDATE SET revision=revision+1',(case_id,))
     conn.execute('UPDATE case_revisions SET revision=revision+1 WHERE case_id=?',(case_id,))
 
+@router.get('/api/cases/{case_id}/business-bidders')
+def list_registered_bidders(case_id: str, limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0), lot_id: str | None = Query(None, max_length=100)):
+    with db() as conn:
+        case_required(conn, case_id)
+        where = 'case_id=?'
+        params = [case_id]
+        if lot_id is not None:
+            where += ' AND lot_id=?'
+            params.append(lot_id)
+        rows = conn.execute(f'SELECT DISTINCT lot_id,bidder_id FROM business_bidders WHERE {where} ORDER BY lot_id,bidder_id LIMIT ? OFFSET ?', (*params, limit+1, offset)).fetchall()
+    return {'bidders': [dict(row) for row in rows[:limit]], 'has_more': len(rows)>limit}
+
 @router.post('/api/cases/{case_id}/business-bidders')
 def register_bidder(case_id: str, item: BidderRegistration):
     with db() as conn:
