@@ -19,4 +19,6 @@ class DependencySourceTests(unittest.TestCase):
   values=commands('/venv/bin/python',Path('/release/requirements-lock.txt'),DEFAULT_INDEX)
   self.assertEqual(len(values),2)
   for command in values:self.assertEqual(command[:3],['/venv/bin/python','-m','pip']);self.assertIn('--index-url',command);self.assertIn(DEFAULT_INDEX,command)
+  for command in values:
+   self.assertNotIn('--no-cache-dir',command);self.assertIn('/var/cache/biaozheng/pip',command)
   self.assertEqual(values[-1][-2:],['-r','/release/requirements-lock.txt'])

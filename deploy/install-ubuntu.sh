@@ -54,6 +54,7 @@ for name,digest in manifest.items():
  if not p.is_relative_to(root) or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:raise SystemExit('部署包校验失败')
 PY
 /usr/bin/python3.12 -m venv "$release/.venv"
+install -d -m 700 /var/cache/biaozheng/pip
 "$release/.venv/bin/python" "$release/scripts/install_demo_dependencies.py" --lock "$release/requirements-lock.txt"
 ln -s /var/lib/biaozheng/data "$release/data"
 ln -s /etc/biaozheng/demo.env "$release/.env"

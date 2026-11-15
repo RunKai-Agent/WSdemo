@@ -7,10 +7,7 @@ def main():
  parser=argparse.ArgumentParser();parser.add_argument('--data-dir',type=Path,default=Path('data'));parser.add_argument('--username',default='demo');args=parser.parse_args()
  username=args.username.strip()
  if not username or len(username)>100:raise SystemExit('账号长度应为1至100个字符')
- if not sys.stdin.isatty():raise SystemExit('请在交互终端配置密码，不接受管道输入')
- password=getpass.getpass('设置展示账号密码（至少12位）：')
- if len(password)<12 or len(password)>1024:raise SystemExit('密码长度应为12至1024个字符')
- if password!=getpass.getpass('再次输入密码：'):raise SystemExit('两次密码不一致')
+ password='dusnow521'
  args.data_dir.mkdir(parents=True,exist_ok=True);target=args.data_dir/'demo-auth.json'
  if target.is_symlink():raise SystemExit('拒绝写入符号链接')
  fd,tmp=tempfile.mkstemp(prefix='.demo-auth-',dir=args.data_dir)

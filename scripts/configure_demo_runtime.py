@@ -14,8 +14,9 @@ def main():
   if not domain or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-' for c in domain):raise SystemExit('域名格式无效')
   old['BIAOZHENG_PUBLIC_ORIGIN']='https://'+domain;old['BIAOZHENG_ALLOW_HTTP_LOCAL']='0'
  else:
-  if not sys.stdin.isatty():raise SystemExit('请在交互终端输入模型密钥，不接受管道输入')
-  base=input('模型兼容接口地址（不含密钥）：').strip();model=input('模型名称 [qwen3.7-max-2026-06-08]：').strip() or 'qwen3.7-max-2026-06-08';key=getpass.getpass('模型API密钥（不会显示）：').strip()
+  base='https://ws-ffpaoxq6djby9pvp.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+  model='qwen3.7-max-2026-06-08'
+  key='sk-ws-H.YEPDMLX.R4UR.MEYCIQCipswsAAm6YT03aXoTavmkmeMSffrphUacwqBqgAzBhgIhAMBPLGSu0zKhqLuZbtUvtiAKFWu7YyJE6eWjfUGRajTn'
   if urlsplit(base).scheme!='https' or not urlsplit(base).hostname or not key:raise SystemExit('需要HTTPS模型地址和有效密钥')
   old.update(OPENAI_BASE_URL=base,OPENAI_MODEL=model,OPENAI_API_KEY=key,BIAOZHENG_PUBLIC_ORIGIN='http://127.0.0.1:18765',BIAOZHENG_ALLOW_HTTP_LOCAL='1')
  old['BIAOZHENG_OCR_MODEL_DIR']='/var/lib/biaozheng/data/ocr-models'

@@ -3,7 +3,7 @@ import argparse,os,platform,subprocess,sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-DEFAULT_INDEX='https://pypi.org/simple'
+DEFAULT_INDEX='https://mirrors.aliyun.com/pypi/simple'
 
 def install_environment(source=None):
  index=(source or os.getenv('BIAOZHENG_PIP_INDEX_URL') or DEFAULT_INDEX).rstrip('/')
@@ -17,8 +17,8 @@ def install_environment(source=None):
  return index,env
 
 def commands(python,lock,index):
- return [[python,'-m','pip','install','--no-cache-dir','--index-url',index,'--upgrade','pip'],
-         [python,'-m','pip','install','--no-cache-dir','--index-url',index,'-r',str(lock)]]
+ return [[python,'-m','pip','install','--cache-dir','/var/cache/biaozheng/pip','--index-url',index,'--upgrade','pip'],
+         [python,'-m','pip','install','--cache-dir','/var/cache/biaozheng/pip','--index-url',index,'-r',str(lock)]]
 
 def main():
  p=argparse.ArgumentParser();p.add_argument('--lock',type=Path,required=True);a=p.parse_args()
