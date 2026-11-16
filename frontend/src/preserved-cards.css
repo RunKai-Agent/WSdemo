@@ -1,0 +1,8 @@
+/* Layout adapters for unchanged material and investigation cards. */
+.workspace-content .page-header .row { row-gap:16px; }
+.workspace-content .material-menu-panel { z-index:20; }
+@media (max-width:767px) {
+ .workspace-content .page-header .row { flex-direction:column; align-items:stretch; }
+ .workspace-content .page-header .row > * { width:100%; max-width:100%; flex:0 0 auto; }
+ .workspace-content .page-header .col-auto { margin-left:0!important; display:flex; flex-wrap:wrap; gap:8px; }
+}

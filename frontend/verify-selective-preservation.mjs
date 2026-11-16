@@ -1,2 +1,2 @@
-// Updated contract: layout may change; every existing content node and control must remain identical.
-import "./verify-layout-preservation.mjs";
+// Current user contract: complete branch shell/navigation with the original card content and actions.
+import "./verify-full-workbench.mjs";

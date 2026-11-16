@@ -7,6 +7,7 @@ export class ScreenJobs {
  constructor(private api:Api, private changed:()=>void,private finished:(result:any)=>Promise<void>,private failed:(message:string)=>void){}
  private active(){return this.job && ['queued','running'].includes(this.job.status)}
  private clear(){if(this.timer)clearTimeout(this.timer);this.timer=null}
+ dispose(){++this.generation;this.clear();this.job=null}
  async restore(caseId:string,notify=true){const generation=++this.generation;this.clear();this.caseId=caseId;this.job=null;const job=await this.api(`/api/cases/${caseId}/screen/jobs/latest`);if(generation!==this.generation)return;this.job=job;if(notify)this.changed();if(this.active())this.schedule(generation)}
  async start(caseId:string){
   const generation=++this.generation;this.clear();this.caseId=caseId;
