@@ -6,6 +6,8 @@ __pycache__/
 runtime/
 work/
 artifacts/
+!artifacts/demo/
+!artifacts/demo/**
 node_modules/
 dist/
 *.tgz

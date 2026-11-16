@@ -59,8 +59,6 @@ def finish(result,manifest,progress):
  from backend.agent.graph import verify_id
  hashes={}
  result['assessment']=assess(result,lambda eid:verify_id(result['case_id'],eid,hashes))
- from backend.tools.operator_details import present
- result['presentation']=present(result)
  # Delivery identity is content-addressed, keeping resumed/fresh result JSON equal.
  result.pop('snapshot_key',None);result['snapshot_key']=digest(result)
  return result

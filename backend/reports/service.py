@@ -37,8 +37,6 @@ def snapshot(case_id,synthetic):
   from backend.agent.assessment_updates import latest as latest_assessment
   investigated=latest_assessment(case_id,rev,result.get('snapshot_key'))
   if investigated:result['assessment']=investigated
-  from backend.tools.operator_details import present
-  if result.get('assessment'):result['presentation']=present(result)
   files=[dict(x) for x in c.execute('SELECT f.id,f.name,f.sha,f.kind,m.role,m.bidder_id FROM files f JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=? ORDER BY f.id',(case_id,))]
   rows=c.execute('''SELECT f.kind,f.id finding_id,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY material_revision DESC LIMIT 1) WHERE f.case_id=? AND v.material_revision=? ORDER BY f.kind,f.id''',(case_id,rev)).fetchall()
   findings=[];historical=[];ids=set()
@@ -53,16 +51,13 @@ def snapshot(case_id,synthetic):
   # Text positions remain complete in immutable snapshot directories. Render
   # source references once; do not expand occurrence products into PDF pages.
   ids.update(result.get('assessment',{}).get('procurement_context',{}).get('evidence_ids',[]))
-  for h in result.get('assessment',{}).get('hypotheses',[]):ids.update(h.get('support',[])+h.get('counterevidence',[]))
   evidence={};file_hashes={}
   for eid in sorted(ids):
-   if eid.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
+   if eid.startswith(('business:','metadata:','s8platform:')):
     from backend.tools.business_screen import read_business_source
     from backend.tools.file_metadata import read_metadata_source
     from backend.api.s8_platform import read_s8_platform_source
-    from backend.tools.annotation_sources import read as read_annotation
-    from backend.tools.calculation_sources import read as read_calculation
-    source=read_calculation(case_id,eid) or read_annotation(case_id,eid) or read_business_source(case_id,eid) or read_metadata_source(case_id,eid) or read_s8_platform_source(case_id,eid)
+    source=read_business_source(case_id,eid) or read_metadata_source(case_id,eid) or read_s8_platform_source(case_id,eid)
     if not source:raise ValueError('业务来源不存在或不属于本项目')
     evidence[eid]={'id':eid,'name':source.get('name','业务记录'),'source_location':{},'excerpt':json.dumps(source,ensure_ascii=False),'source_type':source['source_type']}
     continue
@@ -88,31 +83,16 @@ def sections(s):
  for f in s['files']:yield ('p',f"{f['name']} | {f['role']} | {f['bidder_id'] or '未绑定主体'} | SHA-256 {f['sha']}")
  assessment=s['screen'].get('assessment')
  if assessment:
-  from backend.tools.operator_details import present
-  view=s['screen'].get('presentation')
-  if not view:
-   from backend.tools.screen_presentation import summarize
-   view=summarize(s['screen'])
-  yield ('h','二、规则初筛结果')
-  yield ('p','规则初筛已完成')
-  yield ('p',f"问题 {view['issue_count']} 项 · 线索 {view['clue_count']} 项 · 缺口 {view['gap_count']} 项"+(' · 无异常' if not view['issue_count'] and not view['clue_count'] and not view['gap_count'] else ''))
-  for issue in view['issues']:
-   yield ('sub',issue['summary'])
-   if issue.get('lot_id'):yield ('p','标段：'+issue['lot_id'])
+  yield ('h','二、规则初筛业务结果')
+  yield ('p',f"重点问题 {assessment['issue_count']} 项；待调查观察 {sum(o['status']=='needs_investigation' for o in assessment['observations'])} 项；深度调查：{s.get('run',{}).get('status','未执行') if s.get('run') else '未执行'}。")
+  for issue in assessment['issues']:
+   yield ('sub',issue['title'])
+   yield ('p','涉及：'+' / '.join(issue['subjects'])+'；标段：'+issue['lot_id']+'。'+issue['reason'])
    for eid in issue['evidence_ids']:
     e=s['evidence'][eid];yield ('e',f"[{eid}] {location(e)}：{e['excerpt']}")
-  for clue in view['clues']:yield ('p','线索：'+clue['summary'])
-  for task in view['tasks']:yield ('p','待处理：'+task['summary'])
+  if assessment['status']=='partial':yield ('p','规则初筛未完整完成；缺口见检查记录。')
+  elif not assessment['issues']:yield ('p','规则初筛完成，未发现明确异常（建议人工复审）。')
  yield ('appendix_begin','检查记录、观察和人工复核（不计入重点问题）')
- if assessment and assessment.get('hypotheses'):
-  yield ('h','Agent逐项调查结果')
-  statuses={'supported':'事实得到支持','explained':'已有正常解释','needs_materials':'等待具体材料','incomplete':'未完成','pending':'待调查'}
-  for h in assessment['hypotheses']:
-   yield ('sub',statuses.get(h['status'],h['status'])+'：'+h['statement'])
-   yield ('p',h.get('stop_reason',''))
-   for gap in h.get('unresolved',[]):yield ('p','待核实：'+gap)
-   for eid in dict.fromkeys(h.get('support',[])+h.get('counterevidence',[])):
-    if eid in s['evidence']:yield ('p','依据：'+location(s['evidence'][eid]))
  yield ('h','检查记录与覆盖范围')
  yield ('p','结果契约：'+str(s['screen'].get('contract_version','legacy'))+('；状态与页面使用同一摘要。' if s['screen'].get('contract_version')==VERSION else '；历史契约覆盖语义未知，未按新语义回填。'))
  for group in s['screen']['results']:

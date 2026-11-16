@@ -41,9 +41,7 @@ def valid_case_sources(case_id):
     """Include readable current material even when no screening rule matched it."""
     from backend.agent.graph import verify_id
     with db() as c:
-        rows=c.execute('SELECT id FROM evidence_records WHERE case_id=? ORDER BY id',(case_id,)).fetchall()
+        rows=c.execute('SELECT id FROM evidence_records WHERE case_id=? ORDER BY id LIMIT 12001',(case_id,)).fetchall()
+    if len(rows)>12000:raise RuntimeError('context_budget')
     hashes={}
-    ids=[r['id'] for r in rows if verify_id(case_id,r['id'],hashes)]
-    with db() as c:annotations=c.execute('SELECT q.id FROM quote_basis_history q WHERE q.case_id=? AND q.id=(SELECT MAX(n.id) FROM quote_basis_history n WHERE n.file_id=q.file_id)',(case_id,)).fetchall()
-    ids.extend(eid for r in annotations if verify_id(case_id,(eid:='annotation:quote_basis:'+str(r['id'])),hashes))
-    return ids
+    return [r['id'] for r in rows if verify_id(case_id,r['id'],hashes)]

@@ -27,13 +27,11 @@ def publish(run,screen,hypotheses,status):
   if not rev or rev[0]!=run['material_revision']:raise InterruptedError('materials_changed')
   from backend.db.reviews import insert_snapshot
   insert_snapshot(c,{'case_id':run['case_id'],'material_revision':run['material_revision'],'results':[],'assessment':assessment})
-  c.execute('INSERT INTO investigation_assessment_history(run_id,case_id,material_revision,assessment_json) VALUES(?,?,?,?)',(run['id'],run['case_id'],run['material_revision'],json.dumps(assessment,ensure_ascii=False)))
   c.execute('INSERT OR IGNORE INTO investigation_assessments(run_id,case_id,material_revision,assessment_json) VALUES(?,?,?,?)',(run['id'],run['case_id'],run['material_revision'],json.dumps(assessment,ensure_ascii=False)))
 
 def latest(case_id,revision,snapshot_key=None):
  with db() as c:
-  r=c.execute('SELECT assessment_json FROM investigation_assessment_history WHERE case_id=? AND material_revision=? ORDER BY id DESC LIMIT 1',(case_id,revision)).fetchone()
-  if not r:r=c.execute('SELECT assessment_json FROM investigation_assessments WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(case_id,revision)).fetchone()
+  r=c.execute('SELECT assessment_json FROM investigation_assessments WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(case_id,revision)).fetchone()
  value=json.loads(r[0]) if r else None
  if value and snapshot_key and value.get('base_snapshot_key')!=snapshot_key:return None
  return value

@@ -8,16 +8,6 @@ def source_text(case_id,eid):
  if not verify_id(case_id,eid,{}):raise ValueError('invalid_evidence_reference')
  with db() as c:r=c.execute('SELECT excerpt FROM evidence_records WHERE case_id=? AND id=?',(case_id,eid)).fetchone()
  if r:return redact_identifiers(r['excerpt'])
- if eid.startswith('screen:'):
-  from backend.tools.calculation_sources import read
-  value=read(case_id,eid);data=value['data']
-  labels={'matched_count':'匹配明细','valid_count':'有效明细','excluded_entries':'排除明细','ratio_median':'报价比值中位数','ratio_share':'固定比值占比','difference_median':'价差中位数','difference_share':'固定价差占比','repeat_share':'相同报价占比','exclusion_counts':'排除原因','reason_counts':'原因代码'}
-  lines=['核查工具：'+data['tool'],'核查状态：'+data['status'],'材料版本：'+str(data['material_revision']),'待核查线索数量：'+str(data['active_clue_count']),'一般重复数量：'+str(data['general_count'])]
-  lines.extend(labels.get(k,k)+'：'+(json.dumps(v,ensure_ascii=False) if isinstance(v,dict) else str(v)) for k,v in data['metrics'].items())
-  return redact_identifiers('\n'.join(lines))
- if eid.startswith('annotation:'):
-  from backend.tools.annotation_sources import read
-  return redact_identifiers(json.dumps(read(case_id,eid),ensure_ascii=False))
  from backend.tools.business_screen import read_business_source
  from backend.tools.file_metadata import read_metadata_source
  from backend.api.s8_platform import read_s8_platform_source

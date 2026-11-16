@@ -1,0 +1,93 @@
+{
+  "key": "anonymized-response-v1",
+  "title": "高温部件评估服务 · 脱敏与合成对照案例",
+  "description": "基于用户提供的采购响应材料保留技术正文，三家对照响应与报价为合成情节。",
+  "source_notice": "原始材料没有提供其他真实投标人或原采购模板，不能据此判断真实围串标。",
+  "files": [
+    {
+      "name": "标书_脱敏演示版.txt",
+      "role": "supplement",
+      "bidder_id": "",
+      "origin": "anonymized_source",
+      "sha256": "7d304d07b3137156738663e0b14b9b692afe660ca39377bcc16c666088f58d46"
+    },
+    {
+      "name": "初始演示模板_合成.txt",
+      "role": "tender_template",
+      "bidder_id": "",
+      "origin": "synthetic",
+      "sha256": "d207dbed078d4860966e30e67154ee6c4620abac5b25e176e55112d66b0bd6f6"
+    },
+    {
+      "name": "甲方技术响应_合成.txt",
+      "role": "bid",
+      "bidder_id": "合成甲方研究服务有限公司",
+      "origin": "synthetic",
+      "sha256": "242abd7dbbfbb79c29e3150b6f5a531a2b6dfc4d5ee75c29e8cac88b1af2f544"
+    },
+    {
+      "name": "甲方分项报价_合成.csv",
+      "role": "quote",
+      "bidder_id": "合成甲方研究服务有限公司",
+      "origin": "synthetic",
+      "sha256": "220cea883472e4b47d27ff9a06dd1c164558d55717bf1ac3a4ddbeafb55f4d0e"
+    },
+    {
+      "name": "乙方技术响应_合成.txt",
+      "role": "bid",
+      "bidder_id": "合成乙方研究服务有限公司",
+      "origin": "synthetic",
+      "sha256": "775b7f088858e117ccf008be560fe13c306bb9374f974fec87fd4ef2dc9c281b"
+    },
+    {
+      "name": "乙方分项报价_合成.csv",
+      "role": "quote",
+      "bidder_id": "合成乙方研究服务有限公司",
+      "origin": "synthetic",
+      "sha256": "84453d9d72c56946041696cd79ef4c470040f0ccec5f44738ceb6a547db35a77"
+    },
+    {
+      "name": "丙方技术响应_合成.txt",
+      "role": "bid",
+      "bidder_id": "合成丙方工程咨询有限公司",
+      "origin": "synthetic",
+      "sha256": "543ea5e480bf5c224fa8a637244a01504b78a2c08bfcc30ae9a6beea73607ffa"
+    },
+    {
+      "name": "丙方分项报价_合成.csv",
+      "role": "quote",
+      "bidder_id": "合成丙方工程咨询有限公司",
+      "origin": "synthetic",
+      "sha256": "7bdfde7d05758c8163fc7255dd32c709c6fd2b02449e4b497292752436e232bd"
+    },
+    {
+      "name": "补充演示模板_合成.txt",
+      "role": "tender_template",
+      "bidder_id": "",
+      "origin": "synthetic_supplement",
+      "sha256": "8baca6698e52abfebd9b12a9a1acddbae54b16e3a4ee498fcb5f31f642109ab0"
+    }
+  ],
+  "exports": {
+    "docx": {
+      "name": "标书_脱敏演示版.docx",
+      "sha256": "2b41c4e47732d0685c7263a2229de72a48128c9254f4d3a32fc504f4bc0a0e89"
+    },
+    "text": {
+      "name": "标书_脱敏演示版.txt",
+      "sha256": "7d304d07b3137156738663e0b14b9b692afe660ca39377bcc16c666088f58d46"
+    },
+    "audit": {
+      "name": "脱敏处理记录.json",
+      "sha256": "8b4fdf15862a48d70af470aef22799b9f7b17891d7904ff94bfe613009111cfa"
+    }
+  },
+  "supplement_name": "补充演示模板_合成.txt",
+  "source_docx": "标书_脱敏演示版.docx",
+  "expected": {
+    "bidder_count": 3,
+    "quote_items": 6,
+    "a_b_ratio": "1.02",
+    "template_explanation": "补充模板后，甲乙共同技术段落应显示模板已解释；报价与联系人线索仍需复核。"
+  }
+}

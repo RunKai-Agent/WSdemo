@@ -1,0 +1,13 @@
+{
+  "source_sha256": "1bcdd11d0530bd1aa6149e317a9b0c50dd66e58b73439d6a6adacc65e349c8ce",
+  "removed_images": 28,
+  "omitted_sensitive_tables": 8,
+  "replacement_count": 68,
+  "residual_known_identifiers": 0,
+  "output_paragraphs": 230,
+  "output_characters": 6751,
+  "source_unchanged": true,
+  "reformatted": true,
+  "external_model_calls": 0,
+  "scope": "标识替换；整表及图像移除；新建无隐藏附件文档；非匿名性认证"
+}

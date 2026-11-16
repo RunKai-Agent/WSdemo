@@ -1,5 +1,5 @@
 """Structured PDF/CSV/XLSX extraction with page and cell provenance."""
-import csv, io, threading, zipfile, os
+import csv, io, threading, zipfile
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -16,9 +16,7 @@ def _recognize(image):
     with _ocr_lock:
         if _ocr is None:
             from rapidocr import RapidOCR
-            model_dir=os.getenv('BIAOZHENG_OCR_MODEL_DIR')
-            if model_dir:Path(model_dir).mkdir(parents=True,exist_ok=True)
-            _ocr=RapidOCR(params={'Global.model_root_dir':model_dir}) if model_dir else RapidOCR()
+            _ocr=RapidOCR()
         return _ocr(image)
 
 def _bbox(rect, width, height):

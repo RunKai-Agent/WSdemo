@@ -32,8 +32,8 @@ class BusinessInvestigationTests(AgentTests):
   updated=latest(self.cid,snapshot['material_revision'],snapshot['snapshot_key']);self.assertEqual(updated['issue_count'],1);self.assertEqual(updated['issues'][0]['id'],snapshot['assessment']['issues'][0]['id'])
  def test_missing_outcome_keeps_all_hypotheses_incomplete(self):
   self.seed();rid=store.create(self.cid);state=graph.load_screen({'run_id':rid})
-  with patch.object(graph,'call_json',return_value={'claims':[],'missing':[]}):
-   with self.assertRaisesRegex(ValueError,'invalid_model_output'):graph.final_node({**state,'run_id':rid,'counter_done':True})
+  with patch.object(graph,'call_json',return_value={'claims':[],'missing':[]}):result=graph.final_node({**state,'run_id':rid,'counter_done':True})
+  self.assertEqual(store.run_row(rid)['status'],'partial');self.assertFalse(result['final']['counterchecked']);self.assertTrue(all(h['status']=='incomplete' for h in result['final']['hypotheses']))
  def test_verified_current_assignment_promotes_business_issue(self):
   self.client.put(f'/api/cases/{self.cid}/lot-scope',json={'mode':'single','lot_id':'L'})
   for bidder in ['甲','乙']:

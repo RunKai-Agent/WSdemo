@@ -5,7 +5,6 @@ from backend.s9.payloads import full_text
 
 def install(c):
  c.executescript('''
- CREATE TABLE IF NOT EXISTS investigation_assessment_history(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT NOT NULL,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,assessment_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE IF NOT EXISTS investigation_assessments(run_id TEXT PRIMARY KEY,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,assessment_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE IF NOT EXISTS case_findings(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,stable_key TEXT NOT NULL,kind TEXT NOT NULL,UNIQUE(case_id,stable_key));
  CREATE TABLE IF NOT EXISTS case_finding_versions(id TEXT PRIMARY KEY,finding_id TEXT NOT NULL,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,status TEXT NOT NULL,evidence_json TEXT NOT NULL,detail_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(finding_id,material_revision));

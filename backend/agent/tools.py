@@ -12,16 +12,15 @@ from backend.tools.entities import extract_links
 from backend.agent import store
 
 class Action(BaseModel):
- tool: Literal['read_quote_table','list_evidence','inspect_observations','inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents','screen_deposit_sources','request_materials','finish']
+ tool: Literal['list_evidence','inspect_observations','inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents','screen_deposit_sources','request_materials','finish']
  hypothesis_id:str=Field(default='',max_length=100)
  question:str=Field(default='',max_length=500)
- offset:int=Field(default=0,ge=0)
+ offset:int=Field(default=0,ge=0,le=1000000)
  evidence_id: str=''
  file_a: str=''
  file_b: str=''
  reason: str=Field(default='',max_length=500)
  missing: str=Field(default='',max_length=500)
- query:str=Field(default='',max_length=500)
 
 
 def validate_pair_sources(case_id,result):
@@ -49,44 +48,29 @@ def execute(run_id,action:Action):
   shared=current_screen(case_id,revision)
   from backend.agent.shared_screen import valid_case_sources
   ids=sorted(set(valid_case_sources(case_id))|{eid for group in (shared or {}).get('results',[]) for eid in group.get('evidence_ids',[])})
-  if action.query or action.file_a:
-   with db() as c:
-    matched={r['id'] for r in c.execute("SELECT e.id FROM evidence_records e JOIN files f ON f.id=e.file_id WHERE e.case_id=? AND (?='' OR e.file_id=?) AND (?='' OR e.excerpt LIKE ? OR f.name LIKE ?)",(case_id,action.file_a,action.file_a,action.query,'%'+action.query+'%','%'+action.query+'%'))}
-   ids=[eid for eid in ids if eid in matched]
   result={'status':'ok' if shared else 'needs_input','evidence_ids':ids[action.offset:action.offset+20],'total':len(ids),'next_offset':action.offset+20 if action.offset+20<len(ids) else None}
-  with db() as c:
-   result['items']=[{'id':eid,**dict(r),'excerpt':redact_identifiers(r['excerpt'][:160])} for eid in result['evidence_ids'] if (r:=c.execute('SELECT e.file_id,f.name,e.excerpt FROM evidence_records e JOIN files f ON f.id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone())]
  elif action.tool=='inspect_observations':
   from backend.agent.shared_screen import current_screen
   shared=current_screen(case_id,revision)
   values=(shared or {}).get('assessment',{}).get('observations',[])
   result={'status':'ok' if shared else 'needs_input','observations':values[action.offset:action.offset+5],'offset':action.offset,'total':len(values),'next_offset':action.offset+5 if action.offset+5<len(values) else None}
  elif action.tool=='inspect_evidence':
-  if action.evidence_id.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
+  if action.evidence_id.startswith(('business:','metadata:','s8platform:')):
    from backend.tools.business_screen import read_business_source
    from backend.tools.file_metadata import read_metadata_source
    from backend.api.s8_platform import read_s8_platform_source
-   from backend.tools.annotation_sources import read as read_annotation
-   from backend.tools.calculation_sources import read as read_calculation
-   source=read_calculation(case_id,action.evidence_id) or read_annotation(case_id,action.evidence_id) or read_business_source(case_id,action.evidence_id) or read_metadata_source(case_id,action.evidence_id) or read_s8_platform_source(case_id,action.evidence_id)
+   source=read_business_source(case_id,action.evidence_id) or read_metadata_source(case_id,action.evidence_id) or read_s8_platform_source(case_id,action.evidence_id)
    result={'status':'ok','evidence':source} if source else {'status':'error','reason':'业务记录不存在或不属于当前案件'}
    r=None
   else:
    with db() as c:r=c.execute('SELECT id,file_id,source_location,excerpt,content_hash FROM evidence_records WHERE id=? AND case_id=?',(action.evidence_id,case_id)).fetchone()
-  if action.evidence_id.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):pass
+  if action.evidence_id.startswith(('business:','metadata:','s8platform:')):pass
   elif not r:result={'status':'error','reason':'证据不存在或不属于当前案件'}
   else:
    from backend.agent.graph import verify_id
    if not verify_id(case_id,action.evidence_id,{}):result={'status':'error','reason':'原文来源已失效或原件被更改'}
    else:
     r=dict(r);r['source_location']=json.loads(r['source_location']);r['excerpt_truncated']=action.offset+1600<len(r['excerpt']);r['next_offset']=action.offset+1600 if r['excerpt_truncated'] else None;r['offset']=action.offset;r['excerpt']=redact_identifiers(r['excerpt'][action.offset:action.offset+1600]);result={'status':'ok','evidence':r}
- elif action.tool=='read_quote_table':
-  got_revision,docs=load_case(case_id);document=next((d for d in docs if d['id']==action.file_a and d['role']=='quote'),None)
-  if not document:result={'status':'error','reason':'报价表不存在或不属于本项目'}
-  else:
-   rows,warnings=quote_rows(document);columns=[{'name':cell.get('raw',''),'source':cell['source'],'column':cell.get('column')} for cell in document.get('cells',[]) if cell.get('row')==1]
-   page=rows[action.offset:action.offset+20];refs={e for row in page for e in row.get('field_sources',{}).values() if isinstance(e,str)}|{column['source'] for column in columns}
-   result={'status':'ok','tool':'read_quote_table','file_id':document['id'],'file_name':document['name'],'columns':columns,'items':page,'file_annotation':{'price_basis':document.get('quote_basis',''),'revision':document.get('quote_basis_revision')},'warnings':warnings,'evidence_ids':sorted(refs),'total':len(rows),'next_offset':action.offset+20 if action.offset+20<len(rows) else None}
  elif action.tool in {'compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities'}:
   got_revision,docs=load_case(case_id)
   if got_revision!=revision:raise InterruptedError('materials_changed')

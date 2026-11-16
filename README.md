@@ -2,7 +2,15 @@
 
 ## 启动
 
-在项目目录运行 `./scripts/start.sh`，访问 http://127.0.0.1:8765 。项目材料和本地 SQLite 数据保存在 `data/`。如需重新安装后端依赖，使用项目的 `.venv/bin/pip install -r requirements-lock.txt`；前端在 `frontend/` 运行 `npm ci`、`npm run build`。已有 `.env` 是私密配置，不要分享或提交。
+macOS 在项目目录运行 `./scripts/start.sh`；Windows 双击 `启动工作台.cmd`（默认端口 8776，可加 `-Port 8765` 换端口），或运行 `powershell -ExecutionPolicy Bypass -File scripts/start.ps1 -Port 8776`。访问 http://127.0.0.1:8776 （脚本不带 `-Port` 时默认 8765）。启动需要约 15–20 秒完成依赖导入和数据库迁移，页面在这之前打不开。项目材料和本地 SQLite 数据保存在 `data/`。如需重新安装后端依赖，使用项目的 `.venv/bin/pip install -r requirements-lock.txt`（Windows 为 `.venv\Scripts\pip`）；前端在 `frontend/` 运行 `npm ci`、`npm run build`。已有 `.env` 是私密配置，不要分享或提交。
+
+## 调查总览与内置演示案例
+
+导航第六页「调查总览」是只读视图：统计卡（材料、主体、线索、来源引用）、报价对比（甲乙金额双色柱与逐项比率、可展开全部来源）、文本重合度、线索类型与复核状态分布、材料构成。数据来自 `GET /api/cases/{id}/analytics`，按当前初筛快照计算，不重新调用规则或模型。
+
+「调查总览」页底部提供内置演示案例入口：`POST /api/demo/import` 从 `artifacts/demo` 导入脱敏正文与三家合成对照材料，自动绑定主体、标段并完成一次确定性初筛；`POST /api/cases/{id}/demo/supplement` 追加合成补充模板并重核；`GET /api/demo/download/{docx,text,audit}` 下载脱敏导出件。演示材料与用户材料分开标注来源，不对原单位作异常判断。合并范围与取舍见 `合并说明.md`。
+
+总览顶部另有一块「证据推演」：`GET /api/cases/{id}/inference` 用似然比把各主体对的线索融成后验概率与 90% 区间，同源证据按族折减，并按「复核后结论变化」排出下一条该查什么。它给的是线索强度与不确定性，不是违法认定；算法说明见 `合并说明.md` 第六节。
 
 ## 已完成范围
 
