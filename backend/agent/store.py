@@ -23,6 +23,8 @@ def initialize_agent():
       WHERE case_id=NEW.case_id AND material_revision<>NEW.revision AND status IN ('queued','running','waiting_input','recoverable');
   END;
   ''')
+  from backend.agent.budget import install
+  install(c)
   if 'parent_run_id' not in {r['name'] for r in c.execute('PRAGMA table_info(agent_runs)')}:
    c.execute('ALTER TABLE agent_runs ADD COLUMN parent_run_id TEXT')
   if 'args_json' not in {r['name'] for r in c.execute('PRAGMA table_info(agent_tool_receipts)')}:
@@ -68,11 +70,8 @@ def check_run(run_id,ignore_cancel=False):
  return r
 
 def reserve_model(run_id):
- with db() as c:
-  c.execute('BEGIN IMMEDIATE')
-  r=c.execute('SELECT model_calls FROM agent_runs WHERE id=?',(run_id,)).fetchone()
-  if not r:raise LookupError('调查任务不存在')
-  c.execute('UPDATE agent_runs SET model_calls=model_calls+1 WHERE id=?',(run_id,))
+ from backend.agent.budget import reserve
+ return reserve(run_id,512)
 
 def usage(run_id,metadata):
  meta=metadata or {};i=int(meta.get('input_tokens') or 0);o=int(meta.get('output_tokens') or 0)
@@ -80,10 +79,8 @@ def usage(run_id,metadata):
  emit(run_id,'usage',{'input_tokens':i,'output_tokens':o})
 
 def reserve_tool(run_id):
- with db() as c:
-  c.execute('BEGIN IMMEDIATE');r=c.execute('SELECT tool_calls FROM agent_runs WHERE id=?',(run_id,)).fetchone()
-  if not r:raise LookupError('调查任务不存在')
-  c.execute('UPDATE agent_runs SET tool_calls=tool_calls+1 WHERE id=?',(run_id,))
+ from backend.agent.budget import tool
+ tool(run_id)
 
 def save_tasks(run_id,tasks):
  with db() as c:

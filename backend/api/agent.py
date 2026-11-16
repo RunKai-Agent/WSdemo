@@ -10,6 +10,8 @@ from backend.jobs.agent import submit
 router=APIRouter()
 class Resume(BaseModel):
  note:str=Field(default='',max_length=300)
+ continue_budget:bool=False
+ continuation_key:str=Field(default='',max_length=100)
 
 def public(run):
  if not run:raise HTTPException(404,'调查不存在')
@@ -20,7 +22,17 @@ def public(run):
  with db() as c:tasks=[json.loads(r[0]) for r in c.execute('SELECT payload_json FROM agent_task_queue WHERE run_id=? ORDER BY ordinal',(run['id'],))]
  progress={'total':len(tasks),'completed':sum(t['status'] in ('supported','explained') for t in tasks),'waiting':sum(t['status']=='needs_materials' for t in tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in tasks]}
  label='调查未启动' if run['status'] in ('failed','partial') and not run['model_calls'] and not run['tool_calls'] else '调查执行失败' if run['status']=='failed' else None
- return {k:run[k] for k in ('id','case_id','material_revision','status','model_calls','tool_calls','input_tokens','output_tokens','error_code','created_at','updated_at','parent_run_id','cancel_requested')} | {'stale':stale,'display_status':label,'progress':progress,'final':json.loads(run['final_json']) if run.get('final_json') else None}
+ from backend.agent.user_result import build
+ business=build(run,tasks if tasks else None)
+ if stale:business['notice']='材料或规则已变化，以下为上次核查结果，不能作为当前材料的结论。'
+ from backend.security import enabled
+ legacy={k:run[k] for k in ('model_calls','tool_calls','input_tokens','output_tokens','error_code')} if not enabled() else {}
+ result={k:run[k] for k in ('id','case_id','material_revision','status','created_at','updated_at','parent_run_id','cancel_requested')}
+ final=json.loads(run['final_json']) if run.get('final_json') else {}
+ final['user_result']=business
+ if enabled():final={'user_result':business}
+ return result | legacy | {'stale':stale,'display_status':label,'progress':progress,'business':business,'final':final}
+
 
 class InvestigationRequest(BaseModel):
  focus:str=Field(default='',max_length=500)
@@ -33,6 +45,13 @@ def start(case_id:str,body:InvestigationRequest|None=None):
  body=body or InvestigationRequest()
  from backend.agent.graph import verify_id
  if any(not verify_id(case_id,eid,{}) for eid in body.evidence_ids):raise HTTPException(422,'指定证据无效或不属于本项目')
+ with db() as c:
+  previous=c.execute('SELECT * FROM agent_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
+  current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
+  if previous and current and previous['material_revision']==current[0] and previous['status'] in ('failed','cancelled','recoverable'):
+   old=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='investigation_request' ORDER BY seq DESC LIMIT 1",(previous['id'],)).fetchone()
+   focus=json.loads(old[0]) if old else {}
+   if focus.get('focus','')==body.focus:raise HTTPException(409,'当前材料已有未完成核查，请使用继续核查，保留原进度。')
  try:rid=store.create(case_id,body.focus,body.evidence_ids)
  except LookupError:raise HTTPException(404,'项目不存在')
  except sqlite3.IntegrityError:raise HTTPException(409,'当前项目已有未结束的调查')
@@ -71,10 +90,17 @@ def resume(run_id:str,body:Resume):
   store.update(run_id,status='failed',error_code='materials_changed')
   from backend.agent.graph import verify_id
   refs=[eid for eid in focus.get('evidence_ids',[]) if verify_id(row['case_id'],eid,{})]
-  rid=store.create(row['case_id'],focus.get('focus',''),refs);submit(rid)
+  rid=store.create(row['case_id'],focus.get('focus',''),refs)
+  if body.note and focus.get('focus'):store.emit(rid,'investigation_request',{'focus':focus['focus']+'；补充核查说明：'+body.note,'evidence_ids':refs})
+  submit(rid)
   return {'run_id':rid,'status':'queued','previous_run_id':run_id}
  # Claim the run before submitting so duplicate clicks cannot enqueue it twice.
  with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  if row.get('error_code')=='investigation_limit':
+   if not body.continue_budget or body.continuation_key!=public(row)['business']['continuation_key']:raise HTTPException(409,'请确认继续未完成核查。')
+   from backend.agent.budget import extend
+   if not extend(c,run_id,body.continuation_key):raise HTTPException(409,'该次继续请求已处理，请刷新。')
   if c.execute("SELECT 1 FROM agent_runs WHERE case_id=? AND id<>? AND status IN ('queued','running','waiting_input','recoverable')",(row['case_id'],run_id)).fetchone():raise HTTPException(409,'当前项目已有其他未结束的调查')
   changed=c.execute("UPDATE agent_runs SET status='queued',error_code=NULL,cancel_requested=0 WHERE id=? AND status=?",(run_id,row['status'])).rowcount
   if not changed:raise HTTPException(409,'调查已在恢复')
@@ -86,6 +112,8 @@ def cancel(run_id:str):
  row=store.run_row(run_id)
  if not row:raise HTTPException(404,'调查不存在')
  if row['status'] in ('waiting_input','recoverable','queued'):
+  from backend.agent.user_result import save_partial
+  save_partial(run_id,'cancelled','cancelled')
   store.update(run_id,status='cancelled',cancel_requested=1);store.emit(run_id,'cancelled',{'reason':'user'})
  elif row['status']=='running':store.update(run_id,cancel_requested=1)
  else:raise HTTPException(409,'调查已结束')
@@ -103,14 +131,17 @@ async def events(run_id:str,request:Request):
    with db() as c: rows=c.execute('SELECT seq,type,payload FROM agent_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(run_id,cursor)).fetchall()
    from backend.security import enabled,session,sanitize
    if enabled() and not session(request):break
-   visible={'status','task_started','task_completed','waiting_input','resumed','completed','failed','cancelled','recoverable','usage','screen','partial'}
+   visible={'status','task_started','task_completed','waiting_input','resumed','completed','failed','cancelled','recoverable','screen','partial'}
    for row in rows:
     cursor=row['seq']
     if enabled() and row['type'] not in visible:continue
     payload=json.loads(row['payload'])
     if enabled():
-     allowed={'status','task_id','statement','reason','completed','total','missing','material_revision','input_tokens','output_tokens','investigation_count','general_count','candidate_count'}
+     allowed={'completed','total','material_revision','investigation_count','general_count','candidate_count'}
      payload={k:v for k,v in payload.items() if k in allowed}
+     from backend.agent.user_result import LABELS
+     current=store.run_row(run_id)
+     payload['label']=LABELS.get(current['status'],'状态暂不可用')
     yield f"id: {cursor}\nevent: {row['type']}\ndata: {json.dumps(payload,ensure_ascii=False)}\n\n"
    run=store.run_row(run_id)
    if run['status'] in ('completed','partial','failed','cancelled','waiting_input','recoverable') and len(rows)<100:break

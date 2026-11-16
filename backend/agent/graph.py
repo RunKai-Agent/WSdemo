@@ -15,7 +15,7 @@ from backend.agent.skills import load_skill
 from backend.agent.tools import Action,execute
 from backend.agent.model import call_json
 
-ENGINE_VERSION='agent-queue-v3'
+ENGINE_VERSION='agent-queue-v4'
 
 class InvestigationState(TypedDict,total=False):
  run_id:str
@@ -37,6 +37,7 @@ class InvestigationState(TypedDict,total=False):
  active_ids:list
  case_summary:list
  queue_complete:bool
+ agent_engine_version:str
  queue_waiting:bool
  resume_note:str
  read_ranges:dict
@@ -57,7 +58,23 @@ def load_screen(s):
  r,docs=_context(s['run_id'])
  from backend.agent.shared_screen import current_screen
  result=current_screen(r['case_id'],r['material_revision'])
- if result is None:result=screen_case(r['case_id'])
+ if result is None:
+  from backend.s9 import jobs
+  import time
+  job=jobs.create(r['case_id']);owned_worker=jobs._worker is None
+  try:
+   jobs.start_worker()
+   store.emit(s['run_id'],'status',{'status':'running','stage':'waiting_screen'})
+   deadline=time.monotonic()+300
+   while time.monotonic()<deadline:
+    store.check_run(s['run_id']);pending=jobs.get(r['case_id'],job)
+    if pending['status']=='completed':break
+    if pending['status'] in ('failed','cancelled','paused'):raise RuntimeError('screen_not_ready')
+    time.sleep(.2)
+  finally:
+   if owned_worker:jobs.stop_worker()
+  result=current_screen(r['case_id'],r['material_revision'])
+  if result is None:raise RuntimeError('screen_not_ready')
  else:store.emit(s['run_id'],'screen_reused',{'snapshot_key':result.get('snapshot_key')})
  if result['material_revision']!=r['material_revision']:raise InterruptedError('materials_changed')
  with db() as c:
@@ -103,15 +120,10 @@ def load_screen(s):
  for name in active:
   item=load_skill(name);skills.append({'name':name,'version':item['version']});store.emit(s['run_id'],'skill_loaded',{'name':name,'version':item['version']})
  store.emit(s['run_id'],'screen',{'tools':len(summary),'candidate_count':sum(x['count'] for x in summary) if all(x['count'] is not None for x in summary) else None,'observed_candidate_count':sum(x['observed_candidate_count'] for x in summary),'investigation_count':len(hypotheses),'general_count':result['presentation'].get('general_count',0),'evidence_count':len(ids)})
- if not hypotheses and docs:
-  from backend.agent.hypotheses import Hypothesis
-  general=result['presentation'].get('text_records',[])
-  refs=sorted({e for r in general for e in r['evidence_ids']}) or sorted(ids)
-  hypotheses=[Hypothesis(id='screen-review:'+result.get('snapshot_key',''),observation_id='screen-review',case_id=r['case_id'],statement='复核初筛分类与已有原文是否一致；一般标题或项目信息重复不作为异常调查项。没有实质疑点时说明复核依据即可。',task_kind='screen_review',evidence_ids=refs,scope='uploaded_record_fact',normal_explanations=['标题、项目基本信息及共同指定内容的一般重复'],unresolved=['核对初筛分类与原文'],material_revision=r['material_revision'],rule_version=result.get('input_rules_key','legacy')).model_dump()]
- return {'hypotheses':hypotheses,'case_summary':summary,'summary':summary,'evidence_ids':sorted(ids),'support_ids':sorted(support & ids),'documents':docs,'tool_history':[],'steps':0,'counter_done':False,'counter_done_keys':[],'counter_evidence':[],'active_skills':active}
+ return {'agent_engine_version':ENGINE_VERSION,'hypotheses':hypotheses,'case_summary':summary,'summary':summary,'evidence_ids':sorted(ids),'support_ids':sorted(support & ids),'documents':docs,'tool_history':[],'steps':0,'counter_done':False,'counter_done_keys':[],'counter_evidence':[],'active_skills':active}
 
 def route_screen(s):
- return 'select' if os.getenv('OPENAI_API_KEY') else 'rule_only'
+ return 'select' if not s.get('hypotheses') or os.getenv('OPENAI_API_KEY') else 'rule_only'
 
 def rule_only(s):
  store.update(s['run_id'],status='failed',error_code='model_not_configured')
@@ -142,12 +154,17 @@ def plan(s):
  from backend.agent.context import request_context,active_tasks
  r=store.check_run(s['run_id'])
  allowed,bid_pairs,quote_pairs=available(s)
- ctx=request_context(s);ctx.update(allowed_tools=allowed,bid_pairs=bid_pairs,quote_pairs=quote_pairs)
+ ctx=request_context(s,phase='planning');ctx.update(allowed_tools=allowed,bid_pairs=bid_pairs,quote_pairs=quote_pairs)
  instructions=PLAN_INSTRUCTION+' read_quote_table通过file_a按行读取已有报价表，返回完整列名、行数据、字段来源和人工口径标注；文件已经提供但只是还没读完时，必须读取，不能要求用户重复上传。确认确实缺字段才request_materials。price_basis_missing仅表示未明确单价还是合价，不是缺少含税、运费或安装费；不得扩张要求补充已经存在的字段。list_evidence支持query关键词和file_a筛选，offset用于翻页；inspect_evidence按next_offset读取长原文，不能将分页当成全文。uploaded_record_fact只核对上传记录明确字段及正常解释，不扩张成银行真实性或违法认定。'+' 每个实际核查动作同时给出 hypothesis_id 和 question，说明要验证哪项正常解释。只能使用allowed_tools；file_a和file_b必须构成相应pairs。业务记录初筛有候选时，应先使用screen_participation核验；它不需要上传投标文件。当screen_bid_handlers或screen_management_members已有候选时，优先执行对应工具核对，不需要增加投标文件；平台记录仅作为线索。已有可核查来源且对应工具已运行时，可以结束并在结论列明缺口；无历史数据本身不必等待。报价候选优先选择analyze_quote_pattern，文本候选优先选择check_template_overlap；不得重复检查同一证据。'
  action=None
  for attempt in range(2):
   try:
-   data=call_json(s['run_id'],instructions,ctx);candidate=Action.model_validate(data)
+   from backend.agent.budget import BudgetStop
+   try:data=call_json(s['run_id'],instructions,ctx)
+   except BudgetStop as exc:
+    if str(exc)!='planning_limit':raise
+    return {'action':Action(tool='finish',reason='保留剩余执行额度，进入已有依据的结论核对').model_dump()}
+   candidate=Action.model_validate(data)
    if candidate.tool=='inspect_evidence' and not candidate.evidence_id and candidate.file_a in {d['id'] for d in s['documents']}:
     candidate=candidate.model_copy(update={'tool':'list_evidence','file_b':''});store.emit(s['run_id'],'action_adjusted',{'tool':'list_evidence','reason':'先读取指定材料的证据目录，再定位原文'})
   except (ValidationError,json.JSONDecodeError):
@@ -206,7 +223,8 @@ def tool_node(s):
 
 def route_after_tool(s):
  history=s.get('tool_history',[])
- if len(history)>=2 and all(x.get('status')=='error' for x in history[-2:]):return 'partial'
+ if len(history)>=2 and (all(x.get('status')=='error' for x in history[-2:]) or history[-1]==history[-2]):return 'partial'
+ if s.get('steps',0)>=6:return 'counter'
  return 'plan'
 
 def wait_node(s):
@@ -243,7 +261,7 @@ def counter_plan(s):
  if not tasks:return {'counter_done':True,'action':{'tool':'finish','reason':'当前没有可复核候选'}}
  allowed,bid_pairs,quote_pairs=available(s)
  from backend.agent.context import request_context
- ctx=request_context(s);ctx.update(allowed_tools=allowed,bid_pairs=bid_pairs,quote_pairs=quote_pairs)
+ ctx=request_context(s,phase='countercheck');ctx.update(allowed_tools=allowed,bid_pairs=bid_pairs,quote_pairs=quote_pairs)
  try:action=Action.model_validate(call_json(s['run_id'],'作为独立复核员，选择一个实际工具验证最可能的反证。'+PLAN_INSTRUCTION,ctx))
  except (ValidationError,json.JSONDecodeError):action=Action(tool='finish',reason='受限备用检查')
  key=counter_key(action)
@@ -316,7 +334,7 @@ def verify_id(case_id,eid,file_hashes=None):
 def final_node(s):
  from backend.agent.context import request_context,active_tasks
  from backend.agent.conclusions import close,Outcome
- r=store.check_run(s['run_id']);tasks=active_tasks(s);ctx=request_context(s);ctx['phase']='conclusion'
+ r=store.check_run(s['run_id']);tasks=active_tasks(s);ctx=request_context(s,phase='conclusion');ctx['phase']='conclusion'
  instruction='逐项核对当前hypotheses与source_excerpts，返回JSON {"outcomes":[{"hypothesis_id":"原ID","status":"supported|explained|needs_materials|incomplete","reason":"具体事实与适用范围","facts":[{"evidence_id":"原文ID","quote":"逐字原文"}],"normal_checks":[{"evidence_id":"原文ID","quote":"能回答正常解释的逐字原文"}],"remaining":[]}]}。每个当前项必须有结果。source_excerpts之外的内容须先调用工具读取，不能编造引文。supported/explained须同时有事实和正常解释依据。uploaded_record_fact只判断上传记录明示事实，不要求证明银行验真或违法行为。material_gap须核对所缺具体字段；仅允许explained（原文或人工标注已解决缺口）、needs_materials（字段仍缺失）、incomplete。确认缺口存在不是调查完成，必须needs_materials并写清人、材料、字段，禁止supported。不能用无关材料作正常解释。screen_review只核对已有分类，不把一般重复立成异常。无法回答时列出具体未核实事实。'
  seen_invalid=set()
  ctx['quotation_guidance']='计算记录与材料标注也是原文字符串；请直接复制其中连续字段（如metrics内部字段），不要截取字段后自行补上JSON花括号或重新组装对象。'
@@ -351,20 +369,22 @@ def final_node(s):
      from backend.agent.claim_validation import source_text
      if q['quote'] not in source_text(r['case_id'],q['evidence_id']):errors.append('quote必须是该ID原文中连续逐字存在的片段，不能用...或省略号拼接，不能修改标点；请从source_excerpts重新复制完整句子')
   if not errors:break
+  if seen_invalid:raise ValueError('invalid_model_output')
   fingerprint=json.dumps(data,ensure_ascii=False,sort_keys=True)
   if fingerprint in seen_invalid:raise ValueError('invalid_model_output')
   seen_invalid.add(fingerprint);ctx['previous_response']=data;ctx['correction']=errors
-  ctx['literal_quote_candidates']=[{'evidence_id':q['evidence_id'],'literal_text':ctx['source_excerpts'][q['evidence_id']]} for o in outcomes if isinstance(o,dict) for q in o.get('facts',[])+o.get('normal_checks',[]) if isinstance(q,dict) and q.get('evidence_id') in ctx.get('source_excerpts',{}) and q.get('quote','') not in ctx['source_excerpts'][q['evidence_id']]]
+
   store.emit(s['run_id'],'model_output_repair',{'phase':'conclusion','errors':errors})
  review_map={};reviewed={}
  if any(o.get('status') in ('supported','explained') for o in outcomes):
-  review=call_json(s['run_id'],'独立复核每个outcome：引文是否逐字存在、是否支持task.statement、是否回答正常解释、主体/岗位/项目/标段是否相符。uploaded_record_fact仅核对上传记录明示事实，不要求银行验真或违法认定；screen_review允许依据双方标题、项目字段解释一般重复，不凭缺少模板就否定普通项目信息。pending是调查前状态，不是拒绝证据。material_gap必须回答所缺字段是否存在。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"具体理由"}]}。不得以工具成功代替内容判断。',{'phase':'independent_review','tasks':ctx['hypotheses'],'outcomes':outcomes,'sources':ctx['source_excerpts'],'source_roles':ctx['source_roles']})
+  cited={q['evidence_id'] for o in outcomes for q in o.get('facts',[])+o.get('normal_checks',[])}
+  review=call_json(s['run_id'],'独立复核每个outcome：引文是否逐字存在、是否支持task.statement、是否回答正常解释、主体/岗位/项目/标段是否相符。uploaded_record_fact仅核对上传记录明示事实，不要求银行验真或违法认定；screen_review允许依据双方标题、项目字段解释一般重复，不凭缺少模板就否定普通项目信息。pending是调查前状态，不是拒绝证据。material_gap必须回答所缺字段是否存在。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"具体理由"}]}。不得以工具成功代替内容判断。',{'phase':'independent_review','tasks':ctx['hypotheses'],'outcomes':outcomes,'sources':{eid:text for eid,text in ctx['source_excerpts'].items() if eid in cited},'source_roles':{eid:role for eid,role in ctx['source_roles'].items() if eid in cited}})
   reviewed={v.get('hypothesis_id'):v for v in review.get('reviews',[])}
   review_map={k:v.get('valid') is True for k,v in reviewed.items()}
   for o in outcomes:
    v=reviewed.get(o.get('hypothesis_id'),{})
    if not v.get('valid'):
-    o['status']='needs_materials';o['remaining']=v.get('remaining') or ['独立复核尚未通过：'+v.get('reason','缺少足以核实该项的原文')]
+    o['status']='incomplete';o['remaining']=v.get('remaining') or ['本项独立复核尚未通过，需继续核对原文与判断依据。']
    elif isinstance(v.get('remaining'),list):o['remaining']=v['remaining']
  for outcome in outcomes:
   if outcome.get('status')!='supported':continue
@@ -372,6 +392,7 @@ def final_node(s):
   facts={q['evidence_id'] for q in outcome.get('facts',[])}
   relevant=set(task.get('evidence_ids',[])) or set(s.get('support_ids',[]))
   if task.get('task_kind') in ('request','material_gap','screen_review'):
+   relevant.update(ctx['source_excerpts'])
    relevant.update(eid for event in s.get('tool_history',[]) if event.get('status')=='ok' for eid in event.get('evidence_ids',[]))
   if not facts or not facts.intersection(relevant):raise ValueError('invalid_evidence_reference')
   if task.get('tool') in ('compare_documents','screen_deposit_sources','screen_bid_handlers','screen_management_members'):
@@ -409,9 +430,12 @@ def select_task(s):
 def finish_queue(s):
  r=store.check_run(s['run_id']);tasks=s.get('hypotheses',[]);waiting=any(h['status']=='needs_materials' for h in tasks);failed=any(h['status'] in ('pending','incomplete') for h in tasks)
  status='failed' if failed else 'waiting_input' if waiting else 'completed'
- final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained') for h in tasks),'investigation_status':status}
+ final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks else 'rules_only'}
  from backend.agent.assessment_updates import publish
  publish(r,json.loads(r['screen_json']),tasks,status)
+ if not tasks:
+  complete=any(g.get('status')=='ok' for g in json.loads(r.get('screen_json') or '{}').get('results',[]))
+  final['rule_summary']=('在已完成的规则检查范围内，未发现需进一步调查的线索。本次未开展模型深度核查。' if complete else '当前材料尚未形成完整有效的规则检查结果，请核对初筛覆盖范围。本次未开展模型深度核查。') if s.get('documents') else '尚无可核查的材料，请先导入材料并确认信息。本次未开展模型深度核查。'
  store.save_tasks(s['run_id'],tasks);store.update(s['run_id'],status=status,final_json=json.dumps(final,ensure_ascii=False),error_code='unresolved_task' if failed else None)
  store.emit(s['run_id'],status,{'claims':0,'completed':sum(h['status'] in ('supported','explained') for h in tasks),'total':len(tasks),'missing':final['missing']})
  return {'final':final,'queue_waiting':waiting and not failed}
@@ -447,12 +471,13 @@ def build_graph(saver):
 def run_graph(run_id,resume=None,recover=False):
  row=store.check_run(run_id);DATA_DIR.mkdir(exist_ok=True)
  with SqliteSaver.from_conn_string(str(DATA_DIR/'agent-checkpoints.sqlite')) as saver:
-  graph=build_graph(saver);config={'configurable':{'thread_id':row['thread_id']},'recursion_limit':__import__('sys').maxsize}
+  graph=build_graph(saver);config={'configurable':{'thread_id':row['thread_id']},'recursion_limit':512}
   if recover:
    snapshot=graph.get_state(config)
-   if snapshot.values and not snapshot.next:
+   if snapshot.values and (not snapshot.next or snapshot.values.get('agent_engine_version')!=ENGINE_VERSION):
     tasks=[{**h,'status':'pending'} if h['status'] in ('pending','incomplete','needs_materials') else h for h in snapshot.values.get('hypotheses',[])]
-    graph.update_state(config,{'hypotheses':tasks,'queue_complete':False,'queue_waiting':False},as_node='screen')
+    graph.update_state(config,{'hypotheses':tasks,'queue_complete':False,'queue_waiting':False,'agent_engine_version':ENGINE_VERSION},as_node='screen')
+    snapshot=graph.get_state(config)
    if snapshot.values and any(task.interrupts for task in snapshot.tasks):
     from langgraph.types import Command
     result=graph.invoke(Command(resume=resume or {'note':''}),config)

@@ -82,8 +82,10 @@ class AgentTests(P3ApiTests):
  def test_template_evidence_alone_cannot_support_claim(self):
   self.add('模板.txt',BASE,'tender_template');self.add('甲.txt',BASE,'bid','甲');self.add('乙.txt',BASE,'bid','乙')
   rid=store.create(self.cid);state=graph.load_screen({'run_id':rid});self.assertFalse(state['support_ids']);self.assertTrue(state['evidence_ids'])
-  with patch.object(graph,'call_json',return_value={'claims':[{'text':'异常','evidence_ids':[state['evidence_ids'][0]]}],'missing':[]}):
-   with self.assertRaisesRegex(ValueError,'invalid_model_output'):graph.final_node({'run_id':rid,**state})
+  with patch.object(graph,'call_json',side_effect=AssertionError('no model task')):
+   result=graph.run_graph(rid)
+  self.assertEqual(result['final']['claims'],[]);self.assertEqual(result['final']['basis'],'rules_only')
+
  def test_missing_api_key_is_rule_only(self):
   self.seed();rid=store.create(self.cid)
   with patch.dict('os.environ',{'OPENAI_API_KEY':''}):result=graph.run_graph(rid)
@@ -93,10 +95,15 @@ class AgentTests(P3ApiTests):
   _,_,eid=self.seed();rid=store.create(self.cid);state=graph.load_screen({'run_id':rid});state['counter_evidence']=[]
   with patch.object(graph,'call_json',return_value={'claims':[{'text':'线索','evidence_ids':[eid]}],'missing':[]}):
    with self.assertRaisesRegex(ValueError,'invalid_model_output'):graph.final_node({'run_id':rid,**state})
- def test_run_counters_have_no_artificial_call_ceiling(self):
+ def test_run_counters_enforce_persistent_call_ceiling(self):
+  from backend.agent.budget import BudgetStop
   self.seed();rid=store.create(self.cid)
-  for _ in range(30):store.reserve_model(rid);store.reserve_tool(rid)
-  self.assertEqual(store.run_row(rid)['model_calls'],30);self.assertEqual(store.run_row(rid)['tool_calls'],30)
+  for _ in range(20):store.reserve_model(rid)
+  with self.assertRaises(BudgetStop):store.reserve_model(rid)
+  self.assertEqual(store.run_row(rid)['model_calls'],20)
+  for _ in range(40):store.reserve_tool(rid)
+  with self.assertRaises(BudgetStop):store.reserve_tool(rid)
+  self.assertEqual(store.run_row(rid)['tool_calls'],40)
 
  def test_two_tool_failures_stop_as_partial(self):
   a,b,_=self.seed();rid=store.create(self.cid)
@@ -116,7 +123,8 @@ class AgentTests(P3ApiTests):
    rid=first.json()['run_id'];self.assertEqual(self.client.post(f'/api/cases/{self.cid}/runs').status_code,409)
    self.assertEqual(self.client.post(f'/api/runs/{rid}/cancel').status_code,200)
    self.assertEqual(self.client.get(f'/api/runs/{rid}').json()['status'],'cancelled')
-   self.assertEqual(self.client.post(f'/api/cases/{self.cid}/runs').status_code,202)
+   self.assertEqual(self.client.post(f'/api/cases/{self.cid}/runs').status_code,409)
+   self.assertEqual(self.client.post(f'/api/runs/{rid}/resume',json={'note':'继续'}).status_code,202)
    self.assertEqual(submit.call_count,2)
  def test_source_tampering_rejected(self):
   _,_,eid=self.seed()

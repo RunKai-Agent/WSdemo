@@ -43,6 +43,15 @@ def execute(run_id,action:Action):
  with db() as c:cached=c.execute('SELECT result_json FROM agent_tool_receipts WHERE run_id=? AND request_key=?',(run_id,key)).fetchone()
  if cached:
   store.emit(run_id,'tool_cached',{'tool':action.tool,'request_key':key});result=json.loads(cached['result_json']);return validate_pair_sources(case_id,result)
+ from backend.agent.shared_screen import current_screen
+ if action.tool in ('compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities'):
+  shared=current_screen(case_id,revision)
+  expected='compare_documents' if action.tool=='check_template_overlap' else action.tool
+  match=next((g for g in (shared or {}).get('results',[]) if g.get('tool')==expected and (expected=='extract_and_link_entities' or {g.get('inputs',{}).get('a'),g.get('inputs',{}).get('b')}=={action.file_a,action.file_b})),None)
+  if match is not None:
+   result=validate_pair_sources(case_id,{**match,'reused_snapshot':shared['snapshot_key']})
+   with db() as c:c.execute('INSERT OR IGNORE INTO agent_tool_receipts(run_id,request_key,tool_name,result_json,args_json) VALUES(?,?,?,?,?)',(run_id,key,action.tool,json.dumps(result,ensure_ascii=False),json.dumps(args,ensure_ascii=False)))
+   store.emit(run_id,'tool_result',{'tool':action.tool,'status':result.get('status'),'reused_snapshot':True});return result
  store.reserve_tool(run_id);started=time.monotonic();result={}
  if action.tool=='list_evidence':
   from backend.agent.shared_screen import current_screen

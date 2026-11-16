@@ -18,12 +18,15 @@ def call_json(run_id,instruction,context):
    store.emit(run_id,'model_cached',{'request_key':key});return json.loads(cached['response_json'])
   c.execute('INSERT OR IGNORE INTO agent_model_receipts(run_id,request_key,phase,model,context_json,instruction) VALUES(?,?,?,?,?,?)',(run_id,key,context.get('phase','investigation'),model_name,text,instruction))
  store.emit(run_id,'model_request',{'request_key':key,'phase':context.get('phase','investigation'),'characters':len(text)})
- model=ChatOpenAI(model=model_name,temperature=0,timeout=120,max_retries=0,model_kwargs={'response_format':{'type':'json_object'}},extra_body={'enable_thinking':False})
+ model=ChatOpenAI(model=model_name,temperature=0,timeout=120,max_retries=0,model_kwargs={'response_format':{'type':'json_object'}},max_tokens=2000,extra_body={'enable_thinking':False})
  response=None
  for attempt in range(2):
-  store.check_run(run_id);store.reserve_model(run_id)
+  store.check_run(run_id)
+  from backend.agent.budget import reserve,settle
+  reservation=reserve(run_id,len((SYSTEM+'\n'+instruction+text).encode('utf-8'))+512,phase=context.get('phase'))
   try:
-   response=model.invoke([SystemMessage(content=SYSTEM+'\n'+instruction),HumanMessage(content=text)]);break
+   response=model.invoke([SystemMessage(content=SYSTEM+'\n'+instruction),HumanMessage(content=text)])
+   settle(reservation,getattr(response,'usage_metadata',None));break
   except (APIConnectionError,APITimeoutError,RateLimitError) as exc:
    if attempt:raise
    store.emit(run_id,'model_retry',{'reason':type(exc).__name__,'attempt':attempt+1})

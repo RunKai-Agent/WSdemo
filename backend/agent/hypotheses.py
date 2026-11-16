@@ -47,7 +47,7 @@ def build(snapshot):
    tasks.append(Hypothesis(id=oid,observation_id=oid,case_id=snapshot['case_id'],
     comparison_scope=candidate.get('scope',{}),lot_id=obs.get('lot_id',''),subjects=obs.get('subjects',[]),
     tool=tool,inputs=(snapshot.get('results',[])[record['group_index']].get('inputs',{}) if record else {}),evidence_ids=obs['evidence_ids'],
-    statement=candidate.get('interpretation') or f'核实{tool}观察的业务含义',scope='uploaded_record_fact' if tool in ('screen_deposit_sources','screen_bid_handlers','screen_management_members') else 'business_anomaly',
+    statement=candidate.get('interpretation') or {'compare_documents':'核实材料重复内容的来源与编制情况','analyze_quote_pattern':'核实报价条目的对应关系及计价差异'}.get(tool,'核实已有材料记录与正常解释'),scope='uploaded_record_fact' if tool in ('screen_deposit_sources','screen_bid_handlers','screen_management_members') else 'business_anomaly',
     normal_explanations=normal,unresolved=['核对原文、比较范围和正常解释'],
     material_revision=snapshot['material_revision'],rule_version=snapshot.get('input_rules_key','legacy')).model_dump())
  if presentation:

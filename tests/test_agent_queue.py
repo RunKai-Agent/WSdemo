@@ -40,9 +40,9 @@ class QueueTests(AgentTests):
   response=SimpleNamespace(content='{"ok":true}',usage_metadata={'input_tokens':12001,'output_tokens':4},response_metadata={'finish_reason':'stop'})
   with patch('backend.agent.model.ChatOpenAI') as client:
    client.return_value.invoke.return_value=response
-   self.assertEqual(call_json(rid,'组件测试',{'text':'资料'*6001}),{'ok':True});self.assertTrue(client.return_value.invoke.called)
+   self.assertEqual(call_json(rid,'组件测试',{'text':'资料'*1000}),{'ok':True});self.assertTrue(client.return_value.invoke.called)
   self.assertEqual(store.run_row(rid)['input_tokens'],12001)
-  with db() as c:self.assertGreater(len(c.execute('SELECT context_json FROM agent_model_receipts WHERE run_id=?',(rid,)).fetchone()[0]),10000)
+  with db() as c:self.assertGreater(len(c.execute('SELECT context_json FROM agent_model_receipts WHERE run_id=?',(rid,)).fetchone()[0]),1000)
 
  def test_overlapping_pages_merge_without_inventing_quote_markers(self):
   _,_,eid=self.seed();rid=store.create(self.cid);s={'run_id':rid,**graph.load_screen({'run_id':rid})};s.update(graph.select_task(s));s['read_ranges']={eid:[[0,10],[0,1600],[10,30]]};ctx=request_context(s)
