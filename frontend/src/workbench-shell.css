@@ -1,0 +1,52 @@
+/* Layout only. All material/investigation templates, copy and controls stay intact. */
+.workspace-shell { min-height:100vh; background:#f5f7fa; color:#24394c; }
+.workspace-shell .workspace-topbar { min-height:76px; display:flex; align-items:center; justify-content:space-between; gap:20px; padding:14px 32px; background:white; border-bottom:1px solid #dce4eb; }
+.workspace-shell .workspace-brand { display:flex; align-items:center; gap:18px; font-size:20px; letter-spacing:2px; }
+.workspace-shell .workspace-brand img { width:88px; height:42px; object-fit:contain; }
+.workspace-shell .workspace-account { display:flex; align-items:center; gap:18px; color:#617488; }
+.workspace-shell .workspace-layout { display:flex; min-width:0; min-height:calc(100vh - 76px); }
+.workspace-shell .project-sidebar { width:240px; flex:0 0 240px; padding:24px 16px; background:white; border-right:1px solid #dce4eb; }
+.workspace-shell .back-to-projects { border:0; background:transparent; color:#617488; padding:10px 12px; text-align:left; font:inherit; }
+.workspace-shell .project-context { display:grid; gap:10px; padding:20px 12px 28px; border-bottom:1px solid #e0e7ee; margin-bottom:20px; overflow-wrap:anywhere; }
+.workspace-shell .project-context span { font-size:12px; color:#718399; }
+.workspace-shell .project-context strong { font-size:17px; line-height:1.7; }
+.workspace-shell .project-nav { display:grid; gap:8px; }
+.workspace-shell .project-nav-link { display:flex; align-items:center; min-height:48px; width:100%; gap:8px; padding:12px 14px; border:0; background:transparent; color:#617488; text-align:left; border-radius:6px; font:inherit; }
+.workspace-shell .project-nav-link:hover { background:#f1f5f9; color:#325e85; }
+.workspace-shell .project-nav-link.active { background:#eaf2f8; color:#325e85; box-shadow:inset 3px 0 #325e85; font-weight:600; }
+.workspace-shell .nav-icon { width:24px; display:inline-flex; flex-shrink:0; }
+.workspace-shell .project-sidebar-note { margin:32px 12px 0; padding-top:20px; border-top:1px solid #e0e7ee; font-size:12px; color:#718399; }
+.workspace-shell .workspace-content { margin-left:0!important; min-width:0; flex:1; min-height:0; }
+.workspace-shell .workspace-breadcrumb { height:auto; min-height:48px; padding:14px 32px 0; background:transparent; color:#718399; overflow-wrap:anywhere; }
+.workspace-shell .container-xl { max-width:1480px; padding-inline:32px; }
+.workspace-shell .page-header { margin-top:24px; }
+.workspace-shell .page-body { margin-top:24px; }
+.workspace-shell .card { border-color:#dce4eb; border-radius:10px; box-shadow:0 2px 8px #23394d06; }
+.workspace-shell .card-header { padding:20px; }
+.workspace-shell .material-row { padding:20px; }
+.workspace-shell .evidence { border-radius:6px; }
+.workspace-shell :where(button,a,input,select,textarea,summary):focus-visible { outline:3px solid #8ab1cf; outline-offset:3px; }
+@media (max-width:1100px) {
+ .workspace-shell .project-sidebar { width:200px; flex-basis:200px; padding-inline:12px; }
+ .workspace-shell .container-xl { padding-inline:24px; }
+}
+@media (max-width:767px) {
+ .workspace-shell .workspace-topbar { padding:12px 16px; gap:12px; }
+ .workspace-shell .workspace-brand { gap:10px; font-size:16px; letter-spacing:0; }
+ .workspace-shell .workspace-brand img { width:64px; height:34px; }
+ .workspace-shell .workspace-layout { display:block; }
+ .workspace-shell .project-sidebar { width:100%; padding:12px 16px; border-right:0; border-bottom:1px solid #dce4eb; }
+ .workspace-shell .project-context { padding:8px 0 12px; margin-bottom:10px; gap:4px; }
+ .workspace-shell .project-context strong { font-size:15px; }
+ .workspace-shell .project-nav { display:flex; overflow-x:auto; gap:6px; padding-bottom:4px; }
+ .workspace-shell .project-nav-link { width:auto; white-space:nowrap; padding:10px; min-height:42px; }
+ .workspace-shell .project-sidebar-note,.workspace-shell .back-to-projects { display:none; }
+ .workspace-shell .workspace-breadcrumb { padding:16px 16px 0; }
+ .workspace-shell .container-xl { padding-inline:16px; }
+ .workspace-shell .page-header .row { display:flex; flex-direction:column; align-items:stretch; gap:16px; }
+ .workspace-shell .page-header .row > * { width:100%; max-width:100%; flex:0 0 auto; }
+ .workspace-shell .page-header .col-auto { margin-left:0!important; display:flex; flex-wrap:wrap; gap:8px; }
+ .workspace-shell .page-title { font-size:23px; }
+ .workspace-shell .card-header { padding:16px; }
+ .workspace-shell .material-row { padding:16px; }
+}

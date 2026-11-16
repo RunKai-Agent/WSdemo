@@ -1,3 +1,5 @@
+> 历史验收：本记录对应fe2c69e。用户随后明确布局可以变化，但所有展示字句、按钮及操作不变；当前执行记录见docs/WORKBENCH_LAYOUT_CONTENT_ACCEPTANCE.md。
+
 # 工作台选择性整合验收记录
 
 日期：2026-11-16。main基线：5baa9a99f30b894b924a2e6ac3fdd06d447966d0；参考分支：5a80392eea21eb37bf2e5bba4a81d1b19dcb9b71。
