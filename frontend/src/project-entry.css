@@ -1,0 +1,21 @@
+/* Only entry pages: never match material or investigation surfaces. */
+.selective-project-list .page-description { margin: 8px 0 0; }
+.selective-project-list .page-title { margin: 0; }
+.selective-project-list .project-delete { margin-left: 12px; }
+.selective-login .selective-login-brand { color: #325e85; font-size: 20px; font-weight: 600; letter-spacing: 2px; margin-bottom: 24px; }
+.selective-login .login-card h1 { font-size: 23px; margin-bottom: 12px; }
+@media (max-width: 767px) {
+ .selective-project-list .card-header { flex-wrap: wrap; gap: 12px; }
+ .selective-project-list .card-header > .ms-auto { margin-left: 0!important; width: 100%; }
+ .selective-project-list .table { display: block; min-width: 0; width: 100%; }
+ .selective-project-list .table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+ .selective-project-list .table tbody { display: block; }
+ .selective-project-list .table tbody tr { display: grid; grid-template-columns: minmax(0,1fr) 100px; padding: 18px 16px; gap: 8px 10px; border-bottom: 1px solid #e6e8eb; }
+ .selective-project-list .table td { display: block; padding: 0!important; border: 0; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+ .selective-project-list .table td:first-child { grid-column: 1; grid-row: 1; }
+ .selective-project-list .table td:nth-child(2) { grid-column: 1; grid-row: 2; }
+ .selective-project-list .table td:nth-child(3) { grid-column: 1; grid-row: 3; }
+ .selective-project-list .table td:last-child { grid-column: 2; grid-row: 1/4; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; justify-content: center; }
+ .selective-project-list .project-delete { margin-left: 0; }
+ .selective-project-list .table td[colspan] { grid-column: 1 / -1; grid-row: auto; text-align: center; width: 100%; }
+}
