@@ -16,6 +16,8 @@ from .file_metadata import compare_file_metadata
 ROLES={'unconfirmed','tender_template','bid','quote','history','supplement'}
 
 def set_metadata(case_id,file_id,role,bidder_id,quote_basis=None):
+ from backend.demo.service import guard as guard_demo
+ guard_demo(case_id)
  if role not in ROLES:raise ValueError('材料角色无效')
  if role in {'bid','quote'} and not bidder_id.strip():raise ValueError('投标文件或报价材料必须绑定投标人')
  if quote_basis not in (None,'','unit_price','line_total'):raise ValueError('报价口径无效')

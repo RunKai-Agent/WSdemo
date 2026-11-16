@@ -34,9 +34,10 @@ from backend.s9.jobs import start_worker,stop_worker
 async def lifespan(app):
     from backend.security import initialize as initialize_security
     initialize_security()
-    start_worker()
+    from backend.demo.service import start_worker as start_demo,stop_worker as stop_demo
+    start_worker();start_demo()
     try:yield
-    finally:stop_worker()
+    finally:stop_demo();stop_worker()
 
 app = FastAPI(title='围串标识别',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 from backend.security import router as security_router,protect
@@ -56,6 +57,10 @@ app.include_router(business_records_router)
 app.include_router(quote_review_router)
 app.include_router(s8_records_router)
 app.include_router(s8_platform_router)
+from backend.api.overview import router as overview_router
+app.include_router(overview_router)
+from backend.api.demo import router as demo_router
+app.include_router(demo_router)
 
 @app.middleware('http')
 async def hide_deleted_cases(request:Request,call_next):
@@ -73,6 +78,9 @@ async def hide_deleted_cases(request:Request,call_next):
             return JSONResponse(status_code=404,content={'detail':'项目不存在'})
     return await call_next(request)
 
+from backend.demo.middleware import protect_preparing_demo
+app.middleware('http')(protect_preparing_demo)
+
 # Registered last so authentication executes before any business database lookup.
 app.middleware('http')(protect)
 
@@ -85,6 +93,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 @app.exception_handler(RequestValidationError)
 async def safe_validation(request:Request,exc:RequestValidationError):
+    if request.url.path.startswith('/api/demo/') or '/overview' in request.url.path:
+        return JSONResponse(status_code=422,content={'detail':'请求内容无效，请检查后重试。'})
     if request.url.path.startswith('/api/auth/'):
         return JSONResponse(status_code=422,content={'detail':'登录信息格式无效'})
     return await request_validation_exception_handler(request,exc)

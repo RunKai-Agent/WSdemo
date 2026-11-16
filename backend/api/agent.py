@@ -28,6 +28,8 @@ class InvestigationRequest(BaseModel):
 
 @router.post('/api/cases/{case_id}/runs',status_code=202)
 def start(case_id:str,body:InvestigationRequest|None=None):
+ from backend.demo.service import guard as guard_demo
+ guard_demo(case_id)
  body=body or InvestigationRequest()
  from backend.agent.graph import verify_id
  if any(not verify_id(case_id,eid,{}) for eid in body.evidence_ids):raise HTTPException(422,'指定证据无效或不属于本项目')

@@ -152,6 +152,8 @@ class DocumentLot(BaseModel):
 
 @router.post('/api/cases/{case_id}/s8-document-lots')
 def bind_document_lot(case_id:str,body:DocumentLot):
+ from backend.demo.service import guard as guard_demo
+ guard_demo(case_id)
  with db() as c:
   c.execute('BEGIN IMMEDIATE')
   doc=c.execute("SELECT m.role FROM files f JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=? AND f.id=?",(case_id,body.file_id)).fetchone()

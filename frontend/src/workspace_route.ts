@@ -1,4 +1,4 @@
-export const projectPages = ['documents','investigation','reports'] as const;
+export const projectPages = ['overview','documents','investigation','reports'] as const;
 export type ProjectPage = typeof projectPages[number] | 'relations';
 export type WorkspaceRoute = {caseId:null;page:'projects'} | {caseId:string;page:ProjectPage;fileId?:string; snapshotKey?:string;entryKey?:string;filter?:string;listPages?:Record<string,number>};
 export function routeHash(caseId:string|null,page:string='documents',fileId?:string) {
@@ -16,7 +16,7 @@ export function investigationHash(caseId:string,snapshotKey?:string,entryKey?:st
 export function readRoute(hash:string):WorkspaceRoute {
  if(!hash || hash==='#/' || hash==='#/projects')return {caseId:null,page:'projects'};
  const [path,queryText]=hash.split('?');
- const match=/^#\/projects\/([^/]+)\/(documents|investigation(?:\/relations)?|relations|reports)(?:\/results\/([^/]+)\/([^/]+))?$/.exec(path);
+ const match=/^#\/projects\/([^/]+)\/(overview|documents|investigation(?:\/relations)?|relations|reports)(?:\/results\/([^/]+)\/([^/]+))?$/.exec(path);
  if(!match)throw new Error('这个页面地址无法识别，请返回项目列表。');
  try{
   const caseId=decodeURIComponent(match[1]),page=match[2]==='investigation/relations'?'relations':match[2] as ProjectPage,query=new URLSearchParams(queryText);

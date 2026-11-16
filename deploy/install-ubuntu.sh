@@ -74,8 +74,8 @@ if [[ -f /var/lib/biaozheng/data/cases.db ]]; then
  python3 - <<'PY'
 import sqlite3
 c=sqlite3.connect('file:/var/lib/biaozheng/data/cases.db?mode=ro',uri=True)
-for table in ('agent_runs','s9_jobs','parse_jobs'):
- if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone() and c.execute(f"SELECT 1 FROM {table} WHERE status IN ('queued','running') LIMIT 1").fetchone():raise SystemExit('当前有运行任务，拒绝升级；等待结束后重试')
+for table in ('agent_runs','s9_jobs','parse_jobs','user_demo_jobs'):
+ if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone() and c.execute(f"SELECT 1 FROM {table} WHERE status IN ('queued','running','importing','screening') LIMIT 1").fetchone():raise SystemExit('当前有运行任务，拒绝升级；等待结束后重试')
 PY
 fi
 old=$(readlink -f /opt/biaozheng/current || true)

@@ -1,0 +1,29 @@
+.overview-panel { display:grid;gap:20px;min-width:0; }
+.overview-panel .card { margin:0; }
+.overview-statistics { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--ws-border);border-radius:8px;background:white;padding:20px;gap:12px; }
+.overview-statistics>div { display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;padding:8px 12px;border-right:1px solid var(--ws-border); }
+.overview-statistics>div:last-child { border:0; }
+.overview-statistics strong { font-size:26px; }
+.overview-status-counts { display:flex;gap:20px;flex-wrap:wrap;margin:14px 0; }
+.overview-task,.overview-price-row,.overview-text-pair { padding:16px 0;border-bottom:1px solid var(--ws-border);overflow-wrap:anywhere; }
+.overview-party { display:flex;flex-direction:column;gap:6px;margin:12px 0;overflow-wrap:anywhere; }
+.overview-party span { color:var(--ws-muted);font-size:12px; }
+.overview-pair { margin-bottom:20px; }
+.overview-pair>summary { font-weight:600;padding:10px 0;overflow-wrap:anywhere; }
+.overview-price-side { display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0; }
+.overview-bar-track { height:8px;background:#edf2f6;border-radius:4px;flex:1;min-width:80px;overflow:hidden; }
+.overview-bar-track>span { display:block;height:100%;background:#325e85; }
+.overview-bar-track>.b { background:#9c743c; }
+.overview-text-side { display:grid;gap:8px;margin:18px 0; }
+.overview-pagination { display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:16px 0; }
+.user-demo-dialog { width:min(720px,94vw); }
+.user-demo-header { display:flex;justify-content:space-between;align-items:center;gap:20px; }
+.user-demo-dialog li { margin:12px 0;overflow-wrap:anywhere; }
+.user-demo-actions { display:flex;gap:10px;flex-wrap:wrap;margin:20px 0; }
+.user-demo-job { padding:16px;background:#f1f6fa;margin-top:16px;border-radius:8px; }
+@media(max-width:767px) {
+ .overview-statistics { grid-template-columns:repeat(2,minmax(0,1fr));padding:12px; }
+ .overview-statistics>div { padding:8px 4px;border:0; }
+ .overview-price-side>strong { overflow-wrap:anywhere; }
+ .overview-panel .card-body { padding:16px; }
+}

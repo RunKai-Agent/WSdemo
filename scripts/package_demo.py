@@ -23,5 +23,5 @@ def main():
   (stage/'release-manifest.json').write_text(json.dumps(manifest,indent=2))
   with tarfile.open(a.output,'w:gz') as tar:
    for f in sorted(stage.iterdir()):tar.add(f,arcname=f.name,filter=lambda info:None if info.issym() or info.islnk() else info)
- print('部署包已生成；不含密钥、案件、Git、设计文档、测试与运行产物。')
+ print('部署包已生成；不含案件、Git、设计文档、测试与运行产物。私有安装预置沿用既有配置，不向浏览器提供。')
 if __name__=='__main__':main()

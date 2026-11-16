@@ -11,7 +11,8 @@ from backend.db.findings import persist_findings
 from backend.ingestion.structured import parse_structured
 
 router = APIRouter()
-parse_semaphore = asyncio.Semaphore(1)
+from backend.ingestion.gate import ParseGate
+parse_semaphore = ParseGate()
 
 @router.get('/api/health')
 def health():
@@ -52,13 +53,10 @@ def delete_case(case_id:str):
 def create(payload:dict):
  name=str(payload.get('name','')).strip()
  if not name: raise HTTPException(400,'请输入项目名称')
- id=uuid.uuid4().hex[:12]
+ from backend.db.cases import create as create_project
  with db() as c:
   c.execute('BEGIN IMMEDIATE')
-  c.execute('INSERT INTO cases VALUES(?,?,?)',(id,name,datetime.now(timezone.utc).isoformat()))
-  c.execute('INSERT INTO case_display_numbers(case_id) VALUES(?)',(id,))
-  seq=c.execute('SELECT sequence FROM case_display_numbers WHERE case_id=?',(id,)).fetchone()['sequence']
- return {'id':id,'name':name,'display_number':f'WS-{seq:04d}'}
+  return create_project(c,name)
 @router.get('/api/cases/{case_id}')
 def case(case_id:str):
  with db() as c:
@@ -97,6 +95,8 @@ def case(case_id:str):
   return {'case':dict(item),'lot_scope':scope,'files':files,'findings':findings,'runs':runs,'model_ready':bool(os.getenv('OPENAI_API_KEY')),'file_failures':failures,'parse_jobs':jobs}
 @router.put('/api/cases/{case_id}/lot-scope')
 def set_project_lot_scope(case_id:str,payload:dict):
+ from backend.demo.service import guard as guard_demo
+ guard_demo(case_id)
  mode=payload.get('mode');lot=str(payload.get('lot_id','')).strip()
  if mode not in ('single','multi','unknown') or len(lot)>100:raise HTTPException(422,'标段范围无效')
  if mode!='single':lot=''
@@ -111,6 +111,8 @@ def set_project_lot_scope(case_id:str,payload:dict):
 
 @router.post('/api/cases/{case_id}/files')
 async def upload(case_id:str,files:list[UploadFile]=File(...)):
+ from backend.demo.service import guard as guard_demo
+ guard_demo(case_id)
  with db() as c:
   if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
  results=[]

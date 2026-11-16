@@ -37,6 +37,8 @@ def snapshot(c,case_id):
  return {'case_id':case_id,'revision':revision,'rules':rules_key(),'scope':scope,'files':files}
 
 def create(case_id):
+ from backend.demo.service import guard as guard_demo
+ guard_demo(case_id)
  with db() as c:
   c.execute('PRAGMA busy_timeout=250')
   c.execute('BEGIN IMMEDIATE');snap=snapshot(c,case_id);key=digest(snap)
