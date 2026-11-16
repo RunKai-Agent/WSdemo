@@ -22,11 +22,11 @@ GitHub部署与后续更新优先使用 `docs/GITHUB_DEMO_DEPLOY.md`；下文保
 ## 部署文件
 
 - `biaozheng-demo.tar.gz`：经过白名单打包的运行代码、前端生产资源、规则/技能及运行许可证，约8MB。核心代码和规则仅部署在私有服务器目录。
-- `install-ubuntu.sh`：安装依赖、配置账号/模型、真实DOC/OCR预检、创建受限服务、启动检查和更新失败回滚。
+- `install-ubuntu.sh`及同目录`ensure-system-deps.sh`、`dependency-cache.py`：检查/复用依赖、配置账号/模型、真实DOC/OCR预检、受限服务和失败回滚；`prune-releases.py`保留当前及两个回退版本。不能只上传新版安装脚本而遗漏这些辅助文件。
 - `enable-https.sh`：已有真实域名时配置Nginx和证书。
 - `SHA256SUMS`：校验以上文件传输完整性。
 
-包内不含`.env`、密钥、本地案件库、原始材料、Git、设计文档、测试或历史运行产物。云端首次安装为空项目；登录后导入用于展示的材料。本轮没有自动上传本地案件。
+包内不含运行`.env`、本地案件库、原始材料、Git、设计文档、测试或历史运行产物；用户先前明确指定的私有安装预设沿用，仅供服务器配置，不向浏览器提供，不能声称整个包没有凭据。云端首次安装为空项目；登录后导入用于展示的材料。本轮没有自动上传本地案件。
 
 ## 一、本机上传
 
@@ -34,6 +34,9 @@ GitHub部署与后续更新优先使用 `docs/GITHUB_DEMO_DEPLOY.md`；下文保
 
 ```bash
 DEMO_PACKAGE_DIR="/Users/mike_cheng/Documents/Codex/2026-11-13/01a1cfb5-b809-7211-ac74-9a398162eed9-id/outputs/京东云Demo部署"
+cp /Users/mike_cheng/Desktop/bid-investigation-agent/deploy/{install-ubuntu.sh,ensure-system-deps.sh,dependency-cache.py,prune-releases.py} "$DEMO_PACKAGE_DIR/"
+(cd "$DEMO_PACKAGE_DIR" && shasum -a256 biaozheng-demo.tar.gz install-ubuntu.sh enable-https.sh ensure-system-deps.sh dependency-cache.py prune-releases.py > SHA256SUMS)
+scp "$DEMO_PACKAGE_DIR/ensure-system-deps.sh" "$DEMO_PACKAGE_DIR/dependency-cache.py" "$DEMO_PACKAGE_DIR/prune-releases.py" root@111.228.24.171:/root/
 scp "$DEMO_PACKAGE_DIR/biaozheng-demo.tar.gz" "$DEMO_PACKAGE_DIR/install-ubuntu.sh" "$DEMO_PACKAGE_DIR/enable-https.sh" "$DEMO_PACKAGE_DIR/SHA256SUMS" root@111.228.24.171:/root/
 ssh root@111.228.24.171
 ```
@@ -123,3 +126,6 @@ sudo -u biaozheng .venv/bin/python -m scripts.configure_demo --data-dir /var/lib
 若出现`jiter==0.19.0`找不到分发，先推送本次修复，再在服务器执行`sudo bash /opt/biaozheng-source/deploy/github-update.sh`。新脚本使用Ubuntu的`/usr/bin/python3.12`创建新项目虚拟环境，并在该环境内升级pip、显式选择官方`https://pypi.org/simple`；不继承全局pip.conf、PIP_INDEX_URL、PIP_EXTRA_INDEX_URL等安装源覆盖。
 
 官方版本未降级，现有账号、模型配置、材料和旧项目无需删除。需要自定义HTTPS镜像时，管理员可显式设置`BIAOZHENG_PIP_INDEX_URL`，地址不能包含认证信息；镜像必须具有全部锁定版本。此次已通过全部74包的Linux CP312 x86_64二进制解析和下载验证，云端仍以实际重试结果为准。
+
+
+2026-11-16：同锁文件的Python环境与前端依赖可跨代码发布复用，系统包满足时不运行apt更新；首次缓存建立和缓存损坏仍可能需要下载。详细目录、校验及回退行为见GITHUB_DEMO_DEPLOY.md末节。

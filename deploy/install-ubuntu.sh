@@ -3,14 +3,18 @@
 set -euo pipefail
 umask 077
 [[ $EUID == 0 ]] || { echo '请使用 sudo bash 执行'; exit 1; }
+exec 8>/run/lock/biaozheng-install.lock
+flock -n 8 || { echo '已有安装进程，请等待完成'; exit 1; }
 bundle=$(realpath "${1:?用法：sudo bash install-ubuntu.sh 部署包.tar.gz}")
 installer_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for helper in ensure-system-deps.sh dependency-cache.py; do
+ [[ -f $installer_dir/$helper ]] || { echo "缺少安装辅助文件：$helper；请使用完整deploy目录或GitHub更新入口。"; exit 1; }
+done
 source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || { echo '当前锁定依赖要求Python 3.12+；此脚本支持Ubuntu 24.04。22.04请先升级系统或单独配置Python 3.12环境。'; exit 1; }
 available=$(df --output=avail -k /opt | tail -1)
 (( available > 5*1024*1024 )) || { echo '至少需要5GiB可用空间'; exit 1; }
-apt-get update
-apt-get install -y python3 python3.12-venv python3.12-dev build-essential libgomp1 libreoffice-writer fonts-noto-cjk ca-certificates
+bash "$installer_dir/ensure-system-deps.sh" python3 python3.12-venv python3.12-dev build-essential libgomp1 libreoffice-writer fonts-noto-cjk ca-certificates
 id biaozheng >/dev/null 2>&1 || useradd --system --home /var/lib/biaozheng --create-home --shell /usr/sbin/nologin biaozheng
 install -d -m 750 -o root -g biaozheng /opt/biaozheng /opt/biaozheng/releases /etc/biaozheng
 install -d -m 700 -o biaozheng -g biaozheng /var/lib/biaozheng/data
@@ -38,6 +42,7 @@ cleanup_release() {
    rm -rf -- "$release"
   fi
  fi
+ python3 "$installer_dir/dependency-cache.py" prune /opt/biaozheng/environments /opt/biaozheng/releases /opt/biaozheng/current || echo '依赖环境清理未完成，已有运行版本保持不变。'
  return "$result"
 }
 trap cleanup_release EXIT
@@ -53,9 +58,10 @@ for name,digest in manifest.items():
  p=root/name
  if not p.is_relative_to(root) or not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:raise SystemExit('部署包校验失败')
 PY
-/usr/bin/python3.12 -m venv "$release/.venv"
 install -d -m 700 /var/cache/biaozheng/pip
-"$release/.venv/bin/python" "$release/scripts/install_demo_dependencies.py" --lock "$release/requirements-lock.txt"
+install -d -m 750 -o root -g biaozheng /opt/biaozheng/environments
+environment=$(python3 "$installer_dir/dependency-cache.py" python "$release" /opt/biaozheng/environments --group biaozheng)
+ln -s "$environment" "$release/.venv"
 ln -s /var/lib/biaozheng/data "$release/data"
 ln -s /etc/biaozheng/demo.env "$release/.env"
 cd "$release"

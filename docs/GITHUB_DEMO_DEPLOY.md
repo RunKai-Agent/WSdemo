@@ -72,9 +72,9 @@ bash deploy/github-update.sh
 
 1. 加更新锁、检查工作区、快进拉取main，检查现有任务和可用空间。
 2. 从Node官方HTTPS下载并校验Node 24，仅用于前端构建；缓存构建工具，不更改业务服务为Node运行。
-3. 使用确定的Git提交创建隔离快照，运行`npm ci`和512MB堆上限的前端构建。临时依赖和构建缓存完成后清理。
+3. 使用确定的Git提交创建隔离快照；按package.json、package-lock.json、Node版本及平台校验持久依赖缓存，命中则跳过npm ci，仅运行512MB堆上限的前端构建。临时源码和包清理，依赖缓存保留。
 4. 生成只包含运行内容的部署包，记录提交ID、Node版本及依赖锁文件摘要。
-5. 复用Ubuntu安装入口，安装Python和LibreOffice等依赖；首次交互配置模型地址、密钥和展示账号密码。
+5. 复用Ubuntu安装入口；系统包已满足则跳过apt，Python锁文件和运行环境匹配则复用独立依赖环境。已有账号和模型配置不覆盖。
 6. 执行真实DOC转换和OCR初始化预检；完成空闲检查及备份后切换程序，验证服务启动。
 7. 失败时恢复原代码或保持原服务，保留账号、密钥、案件与检查点；临时失败版本会清理。
 
@@ -156,3 +156,17 @@ sudo journalctl --namespace=biaozheng -u biaozheng -n 60 --no-pager
 若出现`jiter==0.19.0`找不到分发，先推送本次修复，再在服务器执行`sudo bash /opt/biaozheng-source/deploy/github-update.sh`。新脚本使用Ubuntu的`/usr/bin/python3.12`创建新项目虚拟环境，并在该环境内升级pip、显式选择官方`https://pypi.org/simple`；不继承全局pip.conf、PIP_INDEX_URL、PIP_EXTRA_INDEX_URL等安装源覆盖。
 
 官方版本未降级，现有账号、模型配置、材料和旧项目无需删除。需要自定义HTTPS镜像时，管理员可显式设置`BIAOZHENG_PIP_INDEX_URL`，地址不能包含认证信息；镜像必须具有全部锁定版本。此次已通过全部74包的Linux CP312 x86_64二进制解析和下载验证，云端仍以实际重试结果为准。
+
+
+## 2026-11-16 更新下载与安装缓存
+
+- 系统依赖先通过本地dpkg-query检查，仅缺少软件包时才运行apt-get update/install；正常更新不重复访问软件源。
+- 前端依赖目录与npm下载缓存分别位于/var/cache/biaozheng/build/frontend及build/npm。锁文件、package.json、Node版本或平台变化才创建新依赖树；命中时逐文件摘要核验，损坏则重建。保留当前及上一份完整前端依赖树。依赖目录由构建锁保护，构建结束不会删除npm缓存。
+- Python依赖位于/opt/biaozheng/environments，按锁文件、安装脚本、Python版本/ABI和平台区分；创建后在固定路径使用，避免移动venv造成入口脚本失效。发布目录.venv链接到已验证环境，更新不会原地升级旧环境。命中时校验内容摘要及pip check，不执行pip install。
+- 依赖有变化或缓存校验失败时新建环境；安装失败删除不完整环境，后续发布失败保留旧版本引用的环境。旧程序清理之后，只删除没有任何保留发布引用的已标记依赖环境，案件和OCR缓存不参与清理。
+- 首次启用此机制可能需要安装一次依赖来建立独立缓存；旧版本内venv不直接搬动。现有/var/cache/biaozheng/pip下载缓存继续复用，切换失败不会清空下载缓存。
+- OCR继续使用/var/lib/biaozheng/data/ocr-models。部署仍保留真实DOC/OCR预检；完整模型复用，不因新程序目录而另设模型目录。
+- Git拉取、前端生产构建、哈希核验、数据备份、预检和服务切换仍须执行，所以更新不会变成完全零耗时。同一提交且服务正常仍直接跳过发布。
+- 本地测试覆盖真实小型venv复用/损坏重建/失败清理/旧版本存活、系统包缺失判断、前端缓存；两次不同提交的实际生产构建在禁用网络下命中本机种入的依赖并校验包。Ubuntu整机systemd/apt发布尚未在京东云执行，不声称云端验收完成。
+
+验证补充：两项实际子进程构建锁/缓存根目录符号链接保护专项通过；首次冷缓存禁用网络会明确失败，不能把缓存机制描述成首次安装无需下载。

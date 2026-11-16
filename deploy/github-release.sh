@@ -11,8 +11,7 @@ fi
 python3 "$source_dir/deploy/check-idle.py" /var/lib/biaozheng/data
 available=$(df --output=avail -k /opt | tail -1)
 (( available > 5*1024*1024 )) || { echo '至少需要5GiB可用空间'; exit 1; }
-apt-get update
-apt-get install -y --no-install-recommends curl ca-certificates xz-utils python3 git
+bash "$source_dir/deploy/ensure-system-deps.sh" curl ca-certificates xz-utils python3 git
 tools_dir=/opt/biaozheng-build-tools
 install -d -m 755 "$tools_dir"
 if [[ ! -x $tools_dir/node24/bin/node ]]; then
