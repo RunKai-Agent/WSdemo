@@ -253,3 +253,7 @@
 
 .investigation-detail .quote-amount-source{text-decoration:underline;text-underline-offset:3px;font-variant-numeric:tabular-nums}
 .investigation-detail [data-entry-quotes] td:first-child>small{display:block;margin-top:3px}
+.investigation-progress .progress{overflow:hidden}
+.investigation-progress .investigation-indeterminate{animation:investigation-motion 1.5s linear infinite}
+@keyframes investigation-motion{from{transform:translateX(-110%)}to{transform:translateX(350%)}}
+@media(prefers-reduced-motion:reduce){.investigation-progress .investigation-indeterminate,.investigation-progress .spinner-border{animation:none}}

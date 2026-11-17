@@ -66,4 +66,22 @@ async def fixture(request:Request):
 # The UI recovery test validates API claims without invoking a paid model.
 import backend.api.agent as agent_api
 agent_api.submit=lambda *args,**kwargs:None
+@app.post('/api/acceptance/closure')
+async def closure_fixture(request:Request):
+ body=await request.json();cid=body['case_id'];mode=body['mode']
+ from backend.tools.service import screen_case
+ from backend.agent.graph import ENGINE_VERSION
+ screen=screen_case(cid)
+ if mode=='none':return {'status':'ready'}
+ rid=body.get('run_id') or store.create(cid);screen['agent_engine_version']='agent-queue-v3' if mode=='old_completed' else ENGINE_VERSION
+ with database.db() as c:refs=[r[0] for r in c.execute('SELECT id FROM evidence_records WHERE case_id=? LIMIT 1',(cid,))]
+ done=mode in ('completed','old_completed','publishing')
+ task={'id':'closure-request','task_kind':'request','status':'explained' if done else 'pending','statement':'核对上传说明中的付款方名称','stop_reason':'上传说明已记载付款方名称为合成甲公司，缺项已有合理解释。','support':refs if done else [],'counterevidence':[],'unresolved':[] if done else ['核对付款方名称'],'scope':'uploaded_record_fact','risk':{'decision':'insufficient'}}
+ store.save_tasks(rid,[task]);status='completed' if mode in ('completed','old_completed') else 'recoverable' if mode=='quota' else 'cancelled' if mode=='cancelled' else 'failed' if mode=='failed' else 'running'
+ final={'hypotheses':[task],'result_published':mode in ('completed','old_completed'),'investigation_status':status,'basis':'investigation','counterchecked':done}
+ store.update(rid,status=status,screen_json=json.dumps(screen),final_json=json.dumps(final),error_code='investigation_limit' if mode=='quota' else 'model_connection_failed' if mode=='failed' else None,cancel_requested=0)
+ if mode in ('concluding','reviewing','investigating'):store.emit(rid,'model_request',{'phase':{'concluding':'conclusion','reviewing':'independent_review','investigating':'planning'}[mode]})
+ else:store.emit(rid,'status' if status=='running' else status,{'status':status,'stage':'publishing' if mode=='publishing' else 'preparing'})
+ return {'run_id':rid,'source_count':len(refs)}
+
 uvicorn.run(app,host='127.0.0.1',port=port,log_level='error',access_log=False)

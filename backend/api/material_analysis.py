@@ -54,7 +54,11 @@ def view(cid,offset=0,limit=10,snapshot_ref=None):
     if refs and all(verify_id(cid,e,{}) for e in refs):specified.append({'title':prose(task['statement']),'reason':prose(task['stop_reason']),'evidence_ids':refs})
    if task.get('task_kind')=='request' and task.get('status')=='needs_materials':
     pending.extend({'title':prose(m),'file_ids':[]} for m in task.get('unresolved',[]))
- deep=run['status'] if run and json.loads(run['screen_json'] or '{}').get('agent_engine_version')==ENGINE_VERSION else 'not_started'
+ from backend.agent.presentation import snapshot as investigation_snapshot
+ investigation=investigation_snapshot(case_id=cid);deep=investigation['status'] if investigation['run_id'] else 'not_started'
+ if investigation.get('published') and not investigation.get('historical') and deep=='completed':
+  investigation['summary']+=' '+(f'现有材料支持{len(risk_keys)}项风险线索。' if risk_keys else '在已检查范围内，未形成有充分依据的围串标风险线索。')
+  if pending:investigation['summary']+=f'仍有{len(pending)}项材料需要补充或确认。'
  if job.get('stale') or job['status'] in ('none','failed','cancelled','queued','running'):summary='当前材料的自动核查'+('正在执行。' if job['status'] in ('queued','running') else '尚未完成。')
  else:summary=f"发现{len(risk_keys)}项围串标风险线索，{sum(r['state']=='needs_materials' for r in safe)+len(pending)}项需要补充或确认材料。"
  if counts['incomplete']:summary+='部分来源暂不可核验，相应内容未作判断。'
@@ -62,7 +66,7 @@ def view(cid,offset=0,limit=10,snapshot_ref=None):
  elif deep in ('queued','running'):summary+='深度研判正在进行，未完成部分尚不能作结论。'
  elif deep in ('failed','recoverable','partial','cancelled'):summary+='深度研判尚未完成，已有有效结果保留。'
  if stamp(cid)!=before:raise HTTPException(409,'材料或判断已更新，请刷新')
- return {'snapshot_ref':token,'judgment_version':adjudication.VERSION,'extended_count':sum(r['state']=='risk' and r['origin']!='规则与调查研判' for r in safe),'label':'调查结论','status':job['status'],'summary':summary,'deep_status':deep,'stale':job.get('stale',False),'progress':job.get('progress',0),'coverage':{k:v for k,v in job['coverage'].items() if k in ('warnings','text_chunks','regions','semantic_scope','visual_scope')},'notice':'文字语义核查暂不可用，其他检查结果已保留。请联系管理员后重试。' if job.get('error')=='semantic_model_not_ready' else '未完成的检查尚不能作出结论。' if job['status']=='failed' else '', 'specified_results':specified,'reviewed_exclusions':reviewed,'items':safe[offset:offset+limit],'total':len(safe),'active_count':len(risk_keys),'material_count':sum(r['state']=='needs_materials' for r in safe)+len(pending),'material_requests':pending,'checks_summary':counts,'offset':offset,'next_offset':offset+limit if offset+limit<len(safe) else None,'scope_notice':'结论仅限已检查的上传材料，不直接作违法或废标认定。'}
+ return {'snapshot_ref':token,'judgment_version':adjudication.VERSION,'extended_count':sum(r['state']=='risk' and r['origin']!='规则与调查研判' for r in safe),'label':'调查结论','status':job['status'],'summary':summary,'investigation':investigation,'deep_status':deep,'stale':job.get('stale',False),'progress':job.get('progress',0),'coverage':{k:v for k,v in job['coverage'].items() if k in ('warnings','text_chunks','regions','semantic_scope','visual_scope')},'notice':'文字语义核查暂不可用，其他检查结果已保留。请联系管理员后重试。' if job.get('error')=='semantic_model_not_ready' else '未完成的检查尚不能作出结论。' if job['status']=='failed' else '', 'specified_results':specified,'reviewed_exclusions':reviewed,'items':safe[offset:offset+limit],'total':len(safe),'active_count':len(risk_keys),'material_count':sum(r['state']=='needs_materials' for r in safe)+len(pending),'material_requests':pending,'checks_summary':counts,'offset':offset,'next_offset':offset+limit if offset+limit<len(safe) else None,'scope_notice':'结论仅限已检查的上传材料，不直接作违法或废标认定。'}
 @router.get('/api/cases/{cid}/material-analysis')
 def overview(cid:str,offset:int=0,snapshot_ref:str|None=None):
  if offset<0:raise HTTPException(422,'分页无效')

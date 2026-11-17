@@ -465,8 +465,9 @@ def select_task(s):
 
 def finish_queue(s):
  r=store.check_run(s['run_id']);tasks=s.get('hypotheses',[]);waiting=any(h['status']=='needs_materials' for h in tasks);failed=any(h['status'] in ('pending','incomplete') for h in tasks)
- status='failed' if failed else 'waiting_input' if waiting else 'completed'
- final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained','closed') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained','closed') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks or s.get('material_discovery',{}).get('checked') else 'rules_only','discovery':s.get('material_discovery',{})}
+ status='failed' if failed else 'waiting_input' if waiting else 'partial' if s.get('material_discovery',{}).get('deferred') else 'completed'
+ store.emit(s['run_id'],'status',{'status':'running','stage':'publishing'})
+ final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained','closed') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained','closed') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks or s.get('material_discovery',{}).get('checked') else 'rules_only','discovery':s.get('material_discovery',{}),'result_published':True,'agent_engine_version':ENGINE_VERSION,'material_revision':r['material_revision']}
  from backend.material_analysis.investigation import publish_results
  publish_results(r,tasks)
  from backend.agent.assessment_updates import publish
@@ -474,7 +475,7 @@ def finish_queue(s):
  if not tasks:
   complete=any(g.get('status')=='ok' for g in json.loads(r.get('screen_json') or '{}').get('results',[]))
   final['rule_summary']=('在已完成的规则检查范围内，未发现需进一步调查的线索。本次未开展模型深度核查。' if complete else '当前材料尚未形成完整有效的规则检查结果，请核对初筛覆盖范围。本次未开展模型深度核查。') if s.get('documents') else '尚无可核查的材料，请先导入材料并确认信息。本次未开展模型深度核查。'
- store.save_tasks(s['run_id'],tasks);store.update(s['run_id'],status=status,final_json=json.dumps(final,ensure_ascii=False),error_code='unresolved_task' if failed else None)
+ store.save_tasks(s['run_id'],tasks);store.update(s['run_id'],status=status,final_json=json.dumps(final,ensure_ascii=False),error_code='unresolved_task' if failed else 'investigation_limit' if s.get('material_discovery',{}).get('deferred') else None)
  store.emit(s['run_id'],status,{'claims':0,'completed':sum(h['status'] in ('supported','explained','closed') for h in tasks),'total':len(tasks),'missing':final['missing']})
  return {'final':final,'queue_waiting':waiting and not failed}
 
@@ -512,7 +513,7 @@ def run_graph(run_id,resume=None,recover=False):
   graph=build_graph(saver);config={'configurable':{'thread_id':row['thread_id']},'recursion_limit':512}
   if recover:
    snapshot=graph.get_state(config)
-   if snapshot.values and snapshot.values.get('agent_engine_version')!=ENGINE_VERSION:
+   if snapshot.values and (snapshot.values.get('agent_engine_version')!=ENGINE_VERSION or json.loads(row.get('screen_json') or '{}').get('agent_engine_version')!=ENGINE_VERSION):
     # Rebuild against current screening instead of replaying incompatible old
     # queue/context. The existing usage/budget stays on this same run.
     store.emit(run_id,'engine_updated',{'previous_engine':snapshot.values.get('agent_engine_version'),'previous_screen':json.loads(row.get('screen_json') or '{}'),'previous_final':json.loads(row.get('final_json') or '{}')})

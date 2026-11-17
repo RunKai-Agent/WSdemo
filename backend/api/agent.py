@@ -13,28 +13,32 @@ class Resume(BaseModel):
  continue_budget:bool=False
  continuation_key:str=Field(default='',max_length=100)
 
-def public(run):
+def public(run,_attempt=0):
  if not run:raise HTTPException(404,'调查不存在')
- from backend.s9.jobs import rules_key
- bound=json.loads(run.get('screen_json') or '{}').get('input_rules_key')
- with db() as c:current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(run['case_id'],)).fetchone()
- from backend.agent.graph import ENGINE_VERSION
- engine=json.loads(run.get('screen_json') or '{}').get('agent_engine_version')
- stale=bool(engine and engine!=ENGINE_VERSION) or not current or current[0]!=run['material_revision'] or bool(bound and bound!=rules_key())
+ from backend.agent.presentation import snapshot
+ investigation=snapshot(run);stale=investigation['stale']
  with db() as c:tasks=[json.loads(r[0]) for r in c.execute('SELECT payload_json FROM agent_task_queue WHERE run_id=? ORDER BY ordinal',(run['id'],))]
  active_tasks=[t for t in tasks if t.get('status')!='superseded']
- progress={'total':len(active_tasks),'completed':sum(t['status'] in ('supported','explained','closed') for t in active_tasks),'waiting':sum(t['status']=='needs_materials' for t in active_tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in active_tasks]}
- label='调查未启动' if run['status'] in ('failed','partial') and not run['model_calls'] and not run['tool_calls'] else '调查执行失败' if run['status']=='failed' else None
+ progress={**investigation['progress'],'waiting':sum(t['status']=='needs_materials' for t in active_tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in active_tasks]}
  from backend.agent.user_result import build
  business=build(run,tasks if tasks else None)
- if stale:business['notice']=(business.get('notice','')+' 材料或规则已更新，上次深度调查记录保留；继续时按当前材料和规则整理。').strip()
+ business.update(label='调查未启动' if run['status'] in ('failed','partial') and not run['model_calls'] and not run['tool_calls'] else investigation['label'],notice=investigation.get('notice',''));investigation['summary']=business['summary']
+ label='调查未启动' if run['status'] in ('failed','partial') and not run['model_calls'] and not run['tool_calls'] else investigation['label']
  from backend.security import enabled
  legacy={k:run[k] for k in ('model_calls','tool_calls','input_tokens','output_tokens','error_code')} if not enabled() else {}
  result={k:run[k] for k in ('id','case_id','material_revision','status','created_at','updated_at','parent_run_id','cancel_requested')}
  final=json.loads(run['final_json']) if run.get('final_json') else {}
  final['user_result']=business
  if enabled():final={'user_result':business}
- return result | legacy | {'stale':stale,'display_status':label,'progress':progress,'business':business,'final':final}
+ with db() as c:
+  fresh=c.execute('SELECT * FROM agent_runs WHERE id=?',(run['id'],)).fetchone()
+  seq=c.execute('SELECT COALESCE(MAX(seq),0) FROM agent_events WHERE run_id=?',(run['id'],)).fetchone()[0]
+  revision=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(run['case_id'],)).fetchone()
+ keys=('status','screen_json','final_json','updated_at','cancel_requested','model_calls','tool_calls')
+ if fresh and (any(fresh[k]!=run[k] for k in keys) or seq!=investigation['version'] or (revision[0] if revision else None)!=investigation.get('scope_revision')):
+  if _attempt<2:return public(dict(fresh),_attempt+1)
+  raise HTTPException(409,'调查状态正在更新，请稍后获取')
+ return result | legacy | {'investigation':investigation,'stale':stale,'display_status':label,'progress':progress,'business':business,'final':final}
 
 
 class InvestigationRequest(BaseModel):
@@ -54,7 +58,11 @@ def start(case_id:str,body:InvestigationRequest|None=None):
   if previous and current and previous['material_revision']==current[0] and previous['status'] in ('failed','cancelled','recoverable'):
    old=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='investigation_request' ORDER BY seq DESC LIMIT 1",(previous['id'],)).fetchone()
    focus=json.loads(old[0]) if old else {}
-   if focus.get('focus','')==body.focus:raise HTTPException(409,'当前材料已有未完成核查，请使用继续核查，保留原进度。')
+   from backend.agent.user_result import effective_error
+   if effective_error(dict(previous)) in ('context_limit','context_budget'):
+    if not body.focus.strip() or focus.get('focus','')==body.focus:raise HTTPException(409,'单次材料内容过长，请调整指定调查疑点以缩小范围后重新调查。')
+    store.update(previous['id'],status='cancelled');store.emit(previous['id'],'scope_adjusted',{'reason':'用户指定新的调查范围，原结果与用量保留'})
+   elif focus.get('focus','')==body.focus:raise HTTPException(409,'当前材料已有未完成的深度调查，请继续当前任务，保留原进度。')
  try:rid=store.create(case_id,body.focus,body.evidence_ids)
  except LookupError:raise HTTPException(404,'项目不存在')
  except sqlite3.IntegrityError:raise HTTPException(409,'当前项目已有未结束的调查')
@@ -85,7 +93,16 @@ def model_receipt(run_id:str,request_key:str):
 def resume(run_id:str,body:Resume):
  row=store.run_row(run_id)
  if not row:raise HTTPException(404,'调查不存在')
- if row['status'] not in ('waiting_input','recoverable','failed','cancelled') and not (row['status']=='partial' and row['error_code'] in ('materials_changed','rules_changed')):raise HTTPException(409,'当前状态不可恢复')
+ from backend.agent.presentation import snapshot
+ state=snapshot(row)
+ resumable=row['status'] in ('waiting_input','recoverable','failed','cancelled') or state.get('needs_recovery') or row['status']=='completed' and state['stale'] or row['status']=='partial' and row['error_code'] in ('materials_changed','rules_changed','investigation_limit')
+ if not resumable:raise HTTPException(409,'当前状态不可恢复')
+ from backend.agent.user_result import effective_error
+ if effective_error(row) in ('context_limit','context_budget'):raise HTTPException(409,'单次材料内容过长，不能直接重复同一请求。请调整指定调查疑点后重新调查。')
+ if row['status']=='completed' and state['stale']:
+  with db() as c:old=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='investigation_request' ORDER BY seq DESC LIMIT 1",(run_id,)).fetchone()
+  focus=json.loads(old[0]) if old else {};rid=store.create(row['case_id'],focus.get('focus',''))
+  submit(rid);return {'run_id':rid,'status':'queued','previous_run_id':run_id}
  try:store.check_run(run_id,ignore_cancel=row['status']=='cancelled')
  except InterruptedError:
   with db() as c:request=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='investigation_request' ORDER BY seq DESC LIMIT 1",(run_id,)).fetchone()
@@ -108,7 +125,7 @@ def resume(run_id:str,body:Resume):
   if c.execute("SELECT 1 FROM agent_runs WHERE case_id=? AND id<>? AND status IN ('queued','running','waiting_input','recoverable')",(row['case_id'],run_id)).fetchone():raise HTTPException(409,'当前项目已有其他未结束的调查')
   changed=c.execute("UPDATE agent_runs SET status='queued',error_code=NULL,cancel_requested=0 WHERE id=? AND status=?",(run_id,row['status'])).rowcount
   if not changed:raise HTTPException(409,'调查已在恢复')
- submit(run_id,resume={'note':body.note} if row['status'] in ('waiting_input','cancelled') else None,recover=row['status'] in ('recoverable','failed','cancelled'))
+ submit(run_id,resume={'note':body.note} if row['status'] in ('waiting_input','cancelled') else None,recover=row['status'] in ('recoverable','failed','cancelled','partial','completed'))
  return {'run_id':run_id,'status':'queued'}
 
 @router.post('/api/runs/{run_id}/cancel')
@@ -138,7 +155,7 @@ async def events(run_id:str,request:Request):
    visible={'status','task_started','task_completed','waiting_input','resumed','completed','failed','cancelled','recoverable','screen','partial'}
    for row in rows:
     cursor=row['seq']
-    if enabled() and row['type'] not in visible:continue
+    if enabled() and row['type'] not in visible and row['type'] not in ('model_request','tool_result','tool_cached'):continue
     payload=json.loads(row['payload'])
     if enabled():
      allowed={'completed','total','material_revision','investigation_count','general_count','candidate_count'}
@@ -146,7 +163,11 @@ async def events(run_id:str,request:Request):
      from backend.agent.user_result import LABELS
      current=store.run_row(run_id)
      payload['label']=LABELS.get(current['status'],'状态暂不可用')
-    yield f"id: {cursor}\nevent: {row['type']}\ndata: {json.dumps(payload,ensure_ascii=False)}\n\n"
+    event_type=row['type']
+    if enabled() and event_type in ('model_request','tool_result','tool_cached'):
+     from backend.agent.presentation import snapshot
+     state=snapshot(store.run_row(run_id));payload={'phase':state['phase'],'label':state['label']};event_type='progress'
+    yield f"id: {cursor}\nevent: {event_type}\ndata: {json.dumps(payload,ensure_ascii=False)}\n\n"
    run=store.run_row(run_id)
    if run['status'] in ('completed','partial','failed','cancelled','waiting_input','recoverable') and len(rows)<100:break
    await asyncio.sleep(1)

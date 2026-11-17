@@ -17,7 +17,8 @@ def report_stamp(case_id):
   screen=c.execute('SELECT id FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
   review=c.execute('SELECT COALESCE(MAX(r.rowid),0) FROM finding_reviews r JOIN case_finding_versions v ON v.id=r.version_id WHERE v.case_id=?',(case_id,)).fetchone()[0]
   extra,extra_review=publication_stamp(c,case_id)
- return (rev[0] if rev else None,max(review,extra_review),extra,screen[0] if screen else None)
+  investigation=c.execute('SELECT id,status,final_json,(SELECT COALESCE(MAX(seq),0) FROM agent_events WHERE run_id=agent_runs.id) event_seq FROM agent_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
+ return (rev[0] if rev else None,max(review,extra_review),extra,screen[0] if screen else None,tuple(investigation) if investigation else None)
 
 def snapshot(case_id,synthetic):
  initial_stamp=report_stamp(case_id)
@@ -80,7 +81,8 @@ def snapshot(case_id,synthetic):
  if enabled():
   from backend.material_analysis.store import current,read_source,text,manifest,digest
   from backend.api.material_analysis import view
-  projection=view(case_id);risk_summary={k:projection[k] for k in ('summary','active_count','material_count','items','material_requests','status','deep_status','scope_notice','reviewed_exclusions','specified_results')}
+  projection=view(case_id);risk_summary={k:projection[k] for k in ('summary','active_count','material_count','items','material_requests','status','deep_status','scope_notice','reviewed_exclusions','specified_results','investigation')}
+  risk_summary['investigation']={k:projection['investigation'][k] for k in ('run_id','material_revision','status','label','summary','historical','published','conclusions','scope_notice') if k in projection['investigation']}
   # Reports include all pages, bound to the same projection snapshot.
   offset=projection['next_offset']
   while offset is not None:
@@ -91,11 +93,20 @@ def snapshot(case_id,synthetic):
    for eid in item['evidence_ids']:
     if eid.startswith('material:'):
      source=read_source(case_id,eid);payload=source['payload'];evidence[eid]={'id':eid,'file_id':source['file_id'],'name':source['name'],'excerpt':text(case_id,eid),'source_location':payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox')}}
-  for item in [*risk_summary['items'],*risk_summary.get('specified_results',[])]:
+  for item in [*risk_summary['items'],*risk_summary.get('specified_results',[]),*risk_summary.get('investigation',{}).get('conclusions',[])]:
    for eid in item['evidence_ids']:
     if eid in evidence:continue
     if eid.startswith('material:'):
      source=read_source(case_id,eid);p=source['payload'];evidence[eid]={'id':eid,'file_id':source['file_id'],'name':source['name'],'excerpt':text(case_id,eid),'source_location':p.get('location') or {'page':p.get('page'),'bbox':p.get('bbox')}}
+    elif eid.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
+     from backend.tools.business_screen import read_business_source
+     from backend.tools.file_metadata import read_metadata_source
+     from backend.api.s8_platform import read_s8_platform_source
+     from backend.tools.annotation_sources import read as read_annotation
+     from backend.tools.calculation_sources import read as read_calculation
+     source=read_calculation(case_id,eid) or read_annotation(case_id,eid) or read_business_source(case_id,eid) or read_metadata_source(case_id,eid) or read_s8_platform_source(case_id,eid)
+     if not source or not verify_id(case_id,eid,{}):raise ValueError('报告依据已失效')
+     evidence[eid]={'id':eid,'name':source.get('name','业务记录'),'source_location':{},'excerpt':json.dumps(source,ensure_ascii=False),'source_type':source['source_type']}
     else:
      with db() as c:original=c.execute('SELECT e.*,f.name FROM evidence_records e JOIN files f ON f.id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
      if not original or not verify_id(case_id,eid,{}):raise ValueError('报告依据已失效')
