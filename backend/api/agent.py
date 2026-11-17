@@ -20,7 +20,7 @@ def public(run):
  with db() as c:current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(run['case_id'],)).fetchone()
  stale=not current or current[0]!=run['material_revision'] or bool(bound and bound!=rules_key())
  with db() as c:tasks=[json.loads(r[0]) for r in c.execute('SELECT payload_json FROM agent_task_queue WHERE run_id=? ORDER BY ordinal',(run['id'],))]
- progress={'total':len(tasks),'completed':sum(t['status'] in ('supported','explained') for t in tasks),'waiting':sum(t['status']=='needs_materials' for t in tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in tasks]}
+ progress={'total':len(tasks),'completed':sum(t['status'] in ('supported','explained','closed') for t in tasks),'waiting':sum(t['status']=='needs_materials' for t in tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in tasks]}
  label='调查未启动' if run['status'] in ('failed','partial') and not run['model_calls'] and not run['tool_calls'] else '调查执行失败' if run['status']=='failed' else None
  from backend.agent.user_result import build
  business=build(run,tasks if tasks else None)

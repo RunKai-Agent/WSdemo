@@ -57,7 +57,7 @@ def request_context(state,phase='evidence'):
   last['omitted_items']=omitted;last['read_more']='使用对应工具按offset继续读取，未展示部分不能作为已读事实'
   history=state.get('tool_history',[])
   if history:last['next_offset']=history[-1].get('offset',0)+3
- ctx={'hypotheses':[{k:h.get(k) for k in ('id','statement','scope','normal_explanations','unresolved','task_kind','inputs','prior_result')} for h in tasks],
+ ctx={'hypotheses':[{k:h.get(k) for k in ('id','statement','scope','normal_explanations','unresolved','task_kind','inputs','prior_result','risk')} for h in tasks],
       'materials':active_documents(state),'material_index':{'total':len(state.get('documents',[])),'query_tool':'list_evidence','by_role':{role:sum(d['role']==role for d in state.get('documents',[])) for role in sorted({d['role'] for d in state.get('documents',[])})}},'screen':[{k:x.get(k) for k in ('tool','status','inputs','count','general_count','metrics')} for x in screens],
       'actions':state.get('tool_history',[])[-6:],'last_result':last,
       'source_excerpts':{},'source_roles':{},'phase':phase,'source_pages':{},'evidence_ids_total':len(state.get('evidence_ids',[]))}

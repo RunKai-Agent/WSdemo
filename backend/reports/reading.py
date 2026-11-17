@@ -139,6 +139,19 @@ def sections(s):
  yield ('title',('【合成演示】' if s['synthetic'] else '')+'围串标线索调查报告',[])
  time=datetime.fromisoformat(s['created_at']).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')
  yield ('meta',f"{s['case']['name']} · 材料版本 {s['material_revision']} · {time}（北京时间）",[])
+ if s.get('risk_summary'):
+  view=s['risk_summary'];yield ('h','调查结论',[]);yield ('p',view['summary'],[])
+  for item in view['items']:
+   yield ('sub',item['title']+'：'+item['label'],[]);yield ('p',item['reason'],[])
+   for gap in item.get('remaining',[]):yield ('p','需补充：'+gap,[])
+   for review in item.get('reviews',[]):yield ('p',DECISIONS.get(review['decision'],'人工复核')+'：'+review['note'],[])
+   yield from sources(s,item['evidence_ids'])
+  for item in view['material_requests']:yield ('p','需要补充或确认材料：'+item['title'],[])
+  for item in view.get('specified_results',[]):
+   yield ('sub','指定问题核对：'+item['title'],[]);yield ('p',item['reason'],[]);yield from sources(s,item['evidence_ids'])
+  for review in view.get('reviewed_exclusions',[]):yield ('p','人工复核已排除：'+review['title']+'；'+review['note'],[])
+  yield ('p',view['scope_notice'],[])
+  return
  screen=s['screen'];assessment=screen.get('assessment') or {};view=screen.get('presentation')
  if not view and assessment:
   from backend.tools.screen_presentation import summarize

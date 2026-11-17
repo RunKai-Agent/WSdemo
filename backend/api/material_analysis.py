@@ -10,45 +10,59 @@ LABELS={'none':'尚未执行多维核查','queued':'等待多维核查','running
 KINDS={'semantic':'语义对应','visual':'图像对应','special':'共同特殊对应','discovery':'跨附件调查'}
 def view(cid,offset=0,limit=10,snapshot_ref=None):
  from backend.overview.service import stamp
+ from backend.material_analysis import adjudication
+ from backend.api.p3 import latest_screen
+ from backend.api.reviews import case_findings
  key=store.digest(store.manifest(cid));before=stamp(cid);token=store.digest([key,before])
  if snapshot_ref and snapshot_ref!=token:raise HTTPException(409,'材料或核查结果已变化，请刷新结果后继续分页')
- job=jobs.get(cid);all_items=store.current(cid,key);safe=[]
- for row in all_items:
-  refs=row['evidence_ids'];invalid=not all(store.verify(cid,e) if e.startswith('material:') else __import__('backend.agent.graph',fromlist=['verify_id']).verify_id(cid,e,{}) for e in refs)
-  p=row['payload'];safe.append({'id':row['id'],'finding_id':row['stable_key'],'title':p.get('title','材料核查'),'kind':KINDS.get(row['kind'],'材料核查'),'state':row['state'],'label':{'clue':'待核查','supported':'有依据的判断','explained':'已有合理解释','needs_materials':'待补材料','incomplete':'尚未完成'}.get(row['state'],'待核查'),'reason':p.get('reason',''),'evidence_ids':refs,'remaining':p.get('remaining',[]),'limitations':p.get('limitations',[]),'origin':'Agent补充核查' if row['origin']=='agent' else '材料多维检查','reviews':row['reviews'],'invalid_source':invalid})
- extended_ids={r['id'] for r in safe}
- from backend.api.p3 import latest_screen
- screening=latest_screen(cid).get('result') or {};categories=(screening.get('presentation') or {}).get('candidate_records',[])
- from backend.api.reviews import case_findings
- legacy=case_findings(cid)['findings']
- for item in legacy:
+ job=jobs.get(cid);screen=(latest_screen(cid).get('result') or {});records=[];counts={'explained':0,'insufficient':0,'incomplete':0};risk_keys=set();seen={};origins={}
+ for row in store.current(cid,key):
+  d=adjudication.row_decision(cid,row);records.append((row,d));origins[row['id']]='Agent自动研判' if row['origin']=='agent' else '规则自动识别'
+ for item in case_findings(cid)['findings']:
   if item.get('stale'):continue
-  payload=item['detail'];state=payload.get('investigation_status') or item['status']
-  if item.get('observation_only'):
-   category=next((r['category'] for r in categories if set(r.get('evidence_ids',[]))==set(item['evidence_ids'])),None)
-   state={'general':'general','clue':'clue','issue':'supported','explained':'explained','excluded':'excluded'}.get(category,'observation')
-  if state in ('excluded','superseded'):continue
-  safe.append({'id':item['id'],'finding_id':item['finding_id'],'title':payload.get('title') or {'compare_documents':'原规则文本对应','analyze_quote_pattern':'原规则报价核查'}.get(item['kind'],'原规则材料检查'),'kind':'规则核查','state':state,'label':{'supported':'有依据的判断','explained':'已有合理解释','needs_materials':'待补材料','general':'一般重复','observation':'观察记录'}.get(state,'待核查'),'reason':payload.get('investigation_reason') or (payload.get('reason') if isinstance(payload.get('reason'),str) else '请对照原文和原规则检查范围核实。'),'evidence_ids':item['evidence_ids'],'limitations':[],'origin':'规则初筛与调查核查','reviews':item['reviews'],'invalid_source':item.get('invalid_source',False)})
- for item in safe:
-  for field in ('title','reason'):item[field]=prose(item[field])
-  item['limitations']=[prose(v) for v in item['limitations']];item['remaining']=[prose(v) for v in item.get('remaining',[])]
- active=[r for r in safe if r['state'] not in ('explained','general','observation') and not r['invalid_source'] and not(r['reviews'] and r['reviews'][-1]['decision']=='excluded')]
- if store.digest(store.manifest(cid))!=key or stamp(cid)!=before:raise HTTPException(409,'材料已变化，请刷新当前结果')
- def group(row):
-  if row['kind'] in ('语义对应','图像对应','共同特殊对应') or row['title']=='原规则文本对应':
-   files=set()
-   with db() as c:
-    for eid in row['evidence_ids']:
-     if eid.startswith('material:'):fid=store.read_source(cid,eid)['file_id']
-     else:
-      original=c.execute('SELECT file_id FROM evidence_records WHERE id=? AND case_id=?',(eid,cid)).fetchone();fid=original[0] if original else ''
-     if fid:
-      owner=c.execute('SELECT role FROM document_metadata WHERE file_id=?',(fid,)).fetchone()
-      if owner and owner[0]!='tender_template':files.add(fid)
-   if files:return 'document-origin:'+','.join(sorted(files))
-  return row['finding_id']
- new_groups={group(r) for r in active if r['id'] in extended_ids};base_groups={group(r) for r in active if r['id'] not in extended_ids}
- return {'snapshot_ref':token,'extended_count':len(new_groups-base_groups),'label':LABELS.get(job['status'],'状态暂不可用'),'status':job['status'],'stale':job.get('stale',False),'progress':job.get('progress',0),'coverage':{k:v for k,v in job['coverage'].items() if k in ('warnings','text_chunks','regions','semantic_scope','visual_scope')},'notice':'文字语义核查暂不可用，其他检查结果已保留。请联系管理员后重试。' if job.get('error')=='semantic_model_not_ready' else '已有完成范围保留，请重试未完成检查。' if job['status']=='failed' else '', 'items':safe[offset:offset+limit],'total':len(safe),'active_count':len(new_groups|base_groups),'offset':offset,'next_offset':offset+limit if offset+limit<len(safe) else None,'scope_notice':'这里展示材料比较与补充调查的发现。请结合双方原文和正常解释逐项核实。'}
+  d=adjudication.legacy_decision(cid,item,screen)
+  row={'id':item['id'],'stable_key':item['finding_id'],'payload':item['detail'],'reviews':item['reviews'],'evidence_ids':item['evidence_ids'],'kind':'legacy'};records.append((row,d));origins[row['id']]='规则与调查研判'
+ reviewed=[]
+ for row,d in records:
+  if row['reviews'] and row['reviews'][-1]['decision']=='excluded':reviewed.append({'id':row['id'],'finding_id':row['stable_key'],'title':prose(d['title']),'note':prose(row['reviews'][-1]['note']),'evidence_ids':row['evidence_ids']})
+ excluded={d['fact_key'] for row,d in records if row['reviews'] and row['reviews'][-1]['decision']=='excluded'}
+ safe=[]
+ for row,d in records:
+  state=d['decision']
+  if state not in ('risk','needs_materials'):
+   if state in counts:counts[state]+=1
+   continue
+  if d['fact_key'] in excluded:counts['explained']+=1;continue
+  fact=d['fact_key']
+  if fact in seen:
+   existing=seen[fact];existing['evidence_ids']=list(dict.fromkeys(existing['evidence_ids']+row['evidence_ids']));continue
+  p=row['payload'];item={'id':row['id'],'finding_id':row['stable_key'],'title':prose(d['title']),'kind':'围串标风险线索' if state=='risk' else '必要补充材料','state':state,'label':'发现风险线索' if state=='risk' else '需要补充材料','reason':prose(d['reason']),'evidence_ids':d.get('evidence_ids') or row['evidence_ids'],'remaining':[prose(v) for v in d.get('missing',[])],'limitations':[],'origin':origins[row['id']],'reviews':row['reviews'],'invalid_source':False,'rule_id':d.get('rule_id'),'judgment_version':adjudication.VERSION}
+  safe.append(item);seen[fact]=item
+  if state=='risk':risk_keys.add(fact)
+ pending=[]
+ for task in (screen.get('presentation') or {}).get('tasks',[]):
+  if not task.get('resolved_input') and task.get('file_ids') and task.get('action') not in ('retry',):pending.append({'title':prose(task['summary']),'file_ids':task['file_ids']})
+ with __import__('backend.db',fromlist=['db']).db() as c:
+  run=c.execute('SELECT status,screen_json,final_json FROM agent_runs WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(cid,before[0])).fetchone()
+ from backend.agent.graph import ENGINE_VERSION
+ specified=[]
+ if run and json.loads(run['screen_json'] or '{}').get('agent_engine_version')==ENGINE_VERSION:
+  for task in json.loads(run['final_json'] or '{}').get('hypotheses',[]):
+   if task.get('task_kind')=='request' and task.get('status') in ('supported','explained'):
+    from backend.agent.graph import verify_id
+    refs=list(dict.fromkeys(task.get('support',[])+task.get('counterevidence',[])))
+    if refs and all(verify_id(cid,e,{}) for e in refs):specified.append({'title':prose(task['statement']),'reason':prose(task['stop_reason']),'evidence_ids':refs})
+   if task.get('task_kind')=='request' and task.get('status')=='needs_materials':
+    pending.extend({'title':prose(m),'file_ids':[]} for m in task.get('unresolved',[]))
+ deep=run['status'] if run and json.loads(run['screen_json'] or '{}').get('agent_engine_version')==ENGINE_VERSION else 'not_started'
+ if job.get('stale') or job['status'] in ('none','failed','cancelled','queued','running'):summary='当前材料的自动核查'+('正在执行。' if job['status'] in ('queued','running') else '尚未完成。')
+ else:summary=f"发现{len(risk_keys)}项围串标风险线索，{sum(r['state']=='needs_materials' for r in safe)+len(pending)}项需要补充或确认材料。"
+ if counts['incomplete']:summary+='部分来源暂不可核验，相应内容未作判断。'
+ if deep=='not_started':summary+='深度研判尚未执行。'
+ elif deep in ('queued','running'):summary+='深度研判正在进行，未完成部分尚不能作结论。'
+ elif deep in ('failed','recoverable','partial','cancelled'):summary+='深度研判尚未完成，已有有效结果保留。'
+ if stamp(cid)!=before:raise HTTPException(409,'材料或判断已更新，请刷新')
+ return {'snapshot_ref':token,'judgment_version':adjudication.VERSION,'extended_count':sum(r['state']=='risk' and r['origin']!='规则与调查研判' for r in safe),'label':'调查结论','status':job['status'],'summary':summary,'deep_status':deep,'stale':job.get('stale',False),'progress':job.get('progress',0),'coverage':{k:v for k,v in job['coverage'].items() if k in ('warnings','text_chunks','regions','semantic_scope','visual_scope')},'notice':'文字语义核查暂不可用，其他检查结果已保留。请联系管理员后重试。' if job.get('error')=='semantic_model_not_ready' else '未完成的检查尚不能作出结论。' if job['status']=='failed' else '', 'specified_results':specified,'reviewed_exclusions':reviewed,'items':safe[offset:offset+limit],'total':len(safe),'active_count':len(risk_keys),'material_count':sum(r['state']=='needs_materials' for r in safe)+len(pending),'material_requests':pending,'checks_summary':counts,'offset':offset,'next_offset':offset+limit if offset+limit<len(safe) else None,'scope_notice':'结论仅限已检查的上传材料，不直接作违法或废标认定。'}
 @router.get('/api/cases/{cid}/material-analysis')
 def overview(cid:str,offset:int=0,snapshot_ref:str|None=None):
  if offset<0:raise HTTPException(422,'分页无效')

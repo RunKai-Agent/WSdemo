@@ -39,16 +39,16 @@ class IntelligenceTests(P3ApiTests):
   r=self.client.get(f'/api/cases/{self.cid}/evidence/{first}');self.assertEqual(r.status_code,200);region=self.client.get(r.json()['region_url']);self.assertEqual(region.status_code,200);self.assertTrue(region.content.startswith(b'\x89PNG'))
   (index.regions_dir()/va['payload']['image_hash']).write_bytes(b'broken');self.assertEqual(self.client.get(r.json()['region_url']).status_code,404)
  def test_append_publication_same_revision_review_and_report(self):
-  self.add('甲.txt','施工现场使用雾炮设备降尘，运输车辆覆盖篷布。','bid','甲');self.add('乙.txt','为控制扬尘采用喷雾装置，运料车辆采取遮盖措施。','bid','乙');self.client.post(f'/api/cases/{self.cid}/screen');value=self.analyze();row=store.current(self.cid,value['input_key'])[0]
+  self.add('甲.txt','施工费用：17×23=398。','bid','甲');self.add('乙.txt','施工费用：17×23=398。','bid','乙');self.client.post(f'/api/cases/{self.cid}/screen');value=self.analyze();rows=store.current(self.cid,value['input_key']);row=rows[0]
   response=self.client.post(f"/api/finding-versions/{row['id']}/reviews",json={'decision':'needs_more','note':'请核对模板来源'});self.assertEqual(response.status_code,201,response.text)
   p={**row['payload'],'reason':'已根据新增核查结果解释对应范围。'};new=store.publish(self.cid,row['revision'],row['input_key'],row['kind'],p,row['evidence_ids'],state='explained',origin='agent',stable_key=row['stable_key'])
-  self.assertNotEqual(row['id'],new);self.assertEqual(len(store.current(self.cid,row['input_key'])),1)
+  self.assertNotEqual(row['id'],new);self.assertEqual(len(store.current(self.cid,row['input_key'])),len(rows))
   self.assertEqual(self.client.post(f"/api/finding-versions/{row['id']}/reviews",json={'decision':'confirmed'}).status_code,409)
   self.assertEqual(self.client.post(f'/api/finding-versions/{new}/reviews',json={'decision':'excluded','note':'已核对原文'}).status_code,201)
   versions=self.client.get('/api/findings/'+row['stable_key']+'/versions');self.assertEqual(len(versions.json()['versions']),2)
   from backend.reports.service import snapshot
-  report=snapshot(self.cid,True);self.assertTrue(report['material_analysis']);from backend.reports.reading import render_html
-  html=render_html(report,'test').decode();self.assertIn('多维核查与补充调查',html);self.assertIn('已核对原文',html)
+  report=snapshot(self.cid,True);self.assertTrue(report['risk_summary']['reviewed_exclusions']);from backend.reports.reading import render_html
+  html=render_html(report,'test').decode();self.assertIn('调查结论',html);self.assertIn('已核对原文',html)
  def test_original_source_tamper_blocks_review_and_cross_case(self):
   a=self.add('甲.txt','施工现场使用雾炮设备降尘，运输车辆覆盖篷布。','bid','甲');self.add('乙.txt','为控制扬尘采用喷雾装置，运料车辆采取遮盖措施。','bid','乙');value=self.analyze();row=store.current(self.cid,value['input_key'])[0];eid=row['evidence_ids'][0]
   self.assertFalse(store.verify('different-case',eid));(self.root/'data'/a).write_text('tampered')
@@ -66,12 +66,12 @@ class IntelligenceTests(P3ApiTests):
   self.add('附件一.txt','姓名：合成甲明；别名：合成乙名。','supplement');self.add('附件二.txt','人员：合成乙名；本次职责：为甲方和乙方准备本次投标文件。','supplement');screen=self.client.post(f'/api/cases/{self.cid}/screen').json();self.assertEqual(screen['presentation']['clue_count'],0)
   rid=runs.create(self.cid)
   with patch.object(__import__('backend.agent.model',fromlist=['call_json']),'call_json',side_effect=self.discovery_model),patch.object(graph,'call_json',side_effect=self.discovery_model):result=graph.run_graph(rid)
-  self.assertEqual(runs.run_row(rid)['status'],'completed');self.assertEqual(result['material_discovery']['new_hypotheses'],1);rows=store.current(self.cid);self.assertTrue(any(r['kind']=='discovery' and r['state']=='supported' for r in rows));self.assertTrue(self.client.get(f'/api/cases/{self.cid}/material-analysis').json()['items'])
-  response=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(response.status_code,201,response.text);html=self.client.get('/api/reports/'+response.json()['id']+'/html').text;self.assertIn('多维核查与补充调查',html)
+  self.assertEqual(runs.run_row(rid)['status'],'completed');self.assertEqual(result['material_discovery']['new_hypotheses'],1);rows=store.current(self.cid);self.assertTrue(any(r['kind']=='discovery' for r in rows));self.assertFalse(self.client.get(f'/api/cases/{self.cid}/material-analysis').json()['items']);self.assertTrue(any(h['status']=='closed' for h in result['hypotheses']))
+  response=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(response.status_code,201,response.text);html=self.client.get('/api/reports/'+response.json()['id']+'/html').text;self.assertIn('调查结论',html)
  def test_common_deviation_has_reference_and_normal_typo_is_not_issue(self):
   template='本项目施工组织采用双层防护围栏，夜间施工设置连续警示照明，并安排专人检查安全措施。'
   changed=template.replace('连续警示','连序警示')
-  self.add('招标要求.txt',template,'tender_template');self.add('甲.txt',changed,'bid','甲');self.add('乙.txt',changed,'bid','乙');value=self.analyze();special=[r for r in store.current(self.cid,value['input_key']) if r['kind']=='special'];self.assertTrue(special);self.assertEqual(len(special[0]['evidence_ids']),3);self.assertEqual(special[0]['state'],'clue')
+  self.add('招标要求.txt',template,'tender_template');self.add('甲.txt',changed,'bid','甲');self.add('乙.txt',changed,'bid','乙');value=self.analyze();special=[r for r in store.current(self.cid,value['input_key']) if r['kind']=='special'];self.assertFalse(special);self.assertEqual(self.client.get(f'/api/cases/{self.cid}/material-analysis').json()['active_count'],0)
  def test_image_template_and_low_texture_negative(self):
   f1=self.add('甲.txt','甲图示附件','bid','甲');f2=self.add('乙.txt','乙图示附件','bid','乙');f3=self.add('模板.txt','共同厂家提供的标准图示','tender_template');image=self.pattern()
   a=self.register_region(f1,image);self.register_region(f2,image);self.register_region(f3,image)
@@ -91,7 +91,7 @@ class IntelligenceTests(P3ApiTests):
   current=store.current(self.cid);self.assertTrue(current);self.assertTrue(all(not r['reviews'] for r in current));self.assertTrue(any(r['reviews'] for r in store.current(self.cid,include_history=True)))
   with db() as c:self.assertGreaterEqual(c.execute('SELECT COUNT(*) FROM material_vectors').fetchone()[0],n)
  def test_unified_counts_review_readback_and_business_copy(self):
-  self.add('甲.txt','施工现场使用雾炮设备降尘，运输车辆覆盖篷布。','bid','甲');self.add('乙.txt','为控制扬尘采用喷雾装置，运料车辆采取遮盖措施。','bid','乙');self.client.post(f'/api/cases/{self.cid}/screen');v=self.analyze();row=store.current(self.cid,v['input_key'])[0]
+  self.add('甲.txt','施工费用：17×23=398。','bid','甲');self.add('乙.txt','施工费用：17×23=398。','bid','乙');self.client.post(f'/api/cases/{self.cid}/screen');v=self.analyze();row=store.current(self.cid,v['input_key'])[0]
   p={**row['payload'],'reason':'见材料（material:'+('a'*32)+'），双方上传内容存在对应。'};new=store.publish(self.cid,row['revision'],row['input_key'],row['kind'],p,row['evidence_ids'],stable_key=row['stable_key']);view=self.client.get(f'/api/cases/{self.cid}/material-analysis').json();self.assertNotIn('material:',view['items'][0]['reason']);overview=self.client.get(f'/api/cases/{self.cid}/overview').json();self.assertEqual(overview['unified_active_count'],view['active_count']);self.assertEqual(view['active_count'],1)
   response=self.client.post(f'/api/finding-versions/{new}/reviews',json={'decision':'excluded','note':'模板解释'});self.assertEqual(response.status_code,201,response.text);self.assertEqual(self.client.get(f'/api/cases/{self.cid}/material-analysis').json()['active_count'],0)
  def test_docx_embedded_image_extract_and_no_page_guess(self):
@@ -154,9 +154,9 @@ class IntelligenceTests(P3ApiTests):
    return {'outcomes':[{'hypothesis_id':h['id'],'status':'needs_materials','reason':'工具记录支持区域对应；仍需核对图件是否有共同公开来源。','facts':quote,'normal_checks':quote,'remaining':['请补充双方施工图件的来源或合法共同使用说明']} for h in ctx['hypotheses']]}
   rid=runs.create(self.cid)
   with patch.object(graph,'call_json',side_effect=model),patch('backend.agent.model.call_json',side_effect=model):graph.run_graph(rid)
-  self.assertEqual(runs.run_row(rid)['status'],'waiting_input');rows=store.current(self.cid);row=next(r for r in rows if r['kind']=='visual');self.assertEqual(row['state'],'needs_materials');self.assertEqual(row['origin'],'agent')
+  self.assertEqual(runs.run_row(rid)['status'],'completed');rows=store.current(self.cid);row=next(r for r in rows if r['kind']=='visual');self.assertEqual(row['state'],'candidate');self.assertEqual(self.client.get(f'/api/cases/{self.cid}/material-analysis').json()['active_count'],0)
   self.assertEqual(self.client.post(f"/api/finding-versions/{row['id']}/reviews",json={'decision':'needs_more','note':'核对图件来源'}).status_code,201)
-  r=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(r.status_code,201,r.text);html=self.client.get('/api/reports/'+r.json()['id']+'/html').text;self.assertIn('施工图件的来源',html);self.assertNotIn('material:',__import__('re').sub(r'data-evidence-ids="[^"]*"','',html))
+  r=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(r.status_code,201,r.text);html=self.client.get('/api/reports/'+r.json()['id']+'/html').text;self.assertNotIn('请补充双方施工图件',html);self.assertNotIn('material:',__import__('re').sub(r'data-evidence-ids="[^"]*"','',html))
  def test_real_semantic_candidate_enters_agent_and_report_with_sources(self):
   self.add('甲方案.txt','施工现场使用雾炮设备降尘，运输车辆覆盖篷布。','bid','甲');self.add('乙方案.txt','为控制扬尘采用喷雾装置，运料车辆采取遮盖措施。','bid','乙')
   def model(rid,instruction,ctx):
@@ -168,8 +168,8 @@ class IntelligenceTests(P3ApiTests):
    return {'outcomes':[{'hypothesis_id':h['id'],'status':'needs_materials','reason':'双方描述涉及扬尘控制和运输遮盖，现有原文不足以排除共同技术要求。','facts':quote,'normal_checks':quote,'remaining':['请补充对应扬尘控制措施的招标技术要求以核对共同来源']} for h in ctx['hypotheses']]}
   rid=runs.create(self.cid)
   with patch.object(graph,'call_json',side_effect=model),patch('backend.agent.model.call_json',side_effect=model):graph.run_graph(rid)
-  row=next(r for r in store.current(self.cid) if r['kind']=='semantic');self.assertEqual(row['origin'],'agent');self.assertEqual(row['state'],'needs_materials');self.assertTrue(all(store.verify(self.cid,e) for e in row['evidence_ids']))
-  report=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(report.status_code,201,report.text);self.assertIn('招标技术要求',self.client.get('/api/reports/'+report.json()['id']+'/html').text)
+  row=next(r for r in store.current(self.cid) if r['kind']=='semantic');self.assertEqual(row['origin'],'screen');self.assertIn(row['state'],('candidate','explained'));self.assertEqual(self.client.get(f'/api/cases/{self.cid}/material-analysis').json()['material_count'],0);self.assertTrue(all(store.verify(self.cid,e) for e in row['evidence_ids']))
+  report=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(report.status_code,201,report.text);self.assertNotIn('请补充对应扬尘控制措施',self.client.get('/api/reports/'+report.json()['id']+'/html').text)
 
  def test_different_chunks_in_same_original_block_keep_distinct_publications(self):
   self.add('甲长文.txt','本项目独立施工组织说明。'*45,'bid','甲');self.add('乙长文.txt','本项目独立施工组织说明。'*45,'bid','乙');index.build(self.cid)

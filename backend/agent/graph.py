@@ -15,7 +15,7 @@ from backend.agent.skills import load_skill
 from backend.agent.tools import Action,execute
 from backend.agent.model import call_json
 
-ENGINE_VERSION='agent-queue-v5'
+ENGINE_VERSION='agent-queue-v6-risk'
 
 class InvestigationState(TypedDict,total=False):
  run_id:str
@@ -171,6 +171,8 @@ def plan(s):
  allowed,bid_pairs,quote_pairs=available(s)
  ctx=request_context(s,phase='planning');ctx.update(allowed_tools=allowed,bid_pairs=bid_pairs,quote_pairs=quote_pairs)
  instructions=PLAN_INSTRUCTION+' 可使用search_materials按query查询全案片段；inspect_material_relations检索跨附件明示事实；inspect_material_source按evidence_id读取扩展来源。图像记录仅是工具几何对应记录，不是OCR文字或真实性鉴定。'+' read_quote_table通过file_a按行读取已有报价表，返回完整列名、行数据、字段来源和人工口径标注；文件已经提供但只是还没读完时，必须读取，不能要求用户重复上传。确认确实缺字段才request_materials。price_basis_missing仅表示未明确单价还是合价，不是缺少含税、运费或安装费；不得扩张要求补充已经存在的字段。list_evidence支持query关键词和file_a筛选，offset用于翻页；inspect_evidence按next_offset读取长原文，不能将分页当成全文。uploaded_record_fact只核对上传记录明确字段及正常解释，不扩张成银行真实性或违法认定。'+' 每个实际核查动作同时给出 hypothesis_id 和 question，说明要验证哪项正常解释。只能使用allowed_tools；file_a和file_b必须构成相应pairs。业务记录初筛有候选时，应先使用screen_participation核验；它不需要上传投标文件。当screen_bid_handlers或screen_management_members已有候选时，优先执行对应工具核对，不需要增加投标文件；平台记录仅作为线索。已有可核查来源且对应工具已运行时，可以结束并在结论列明缺口；无历史数据本身不必等待。报价候选优先选择analyze_quote_pattern，文本候选优先选择check_template_overlap；不得重复检查同一证据。'
+ if active_tasks(s) and all(h.get('task_kind')=='request' for h in active_tasks(s)):
+  instructions='仅核对用户指定的上传记录字段及正常解释，不扩张为银行验真或违法认定。返回JSON {"tool":"allowed_tools中的工具","offset":0,"evidence_id":"原文ID或空","file_a":"文件ID或空","file_b":"","query":"检索词","hypothesis_id":"当前任务ID","question":"核对什么","reason":"理由","missing":"确实缺失的字段"}。list_evidence读取目录，inspect_evidence按next_offset读取原文，search_materials检索已上传补充材料。已有完整原文即可finish进入结论；现有材料未读完不能要求重新上传，不重复已完成动作。只能使用允许工具和原始ID。'
  action=None
  for attempt in range(2):
   try:
@@ -354,6 +356,11 @@ def final_node(s):
  from backend.agent.conclusions import close,Outcome
  r=store.check_run(s['run_id']);tasks=active_tasks(s);ctx=request_context(s,phase='conclusion');ctx['phase']='conclusion'
  instruction='逐项核对当前hypotheses与source_excerpts，返回JSON {"outcomes":[{"hypothesis_id":"原ID","status":"supported|explained|needs_materials|incomplete","reason":"具体事实与适用范围","facts":[{"evidence_id":"原文ID","quote":"逐字原文"}],"normal_checks":[{"evidence_id":"原文ID","quote":"能回答正常解释的逐字原文"}],"remaining":[]}]}。每个当前项必须有结果。source_excerpts之外的内容须先调用工具读取，不能编造引文。supported/explained须同时有事实和正常解释依据。uploaded_record_fact只判断上传记录明示事实，不要求证明银行验真或违法行为。material_gap须核对所缺具体字段；仅允许explained（原文或人工标注已解决缺口）、needs_materials（字段仍缺失）、incomplete。确认缺口存在不是调查完成，必须needs_materials并写清人、材料、字段，禁止supported。不能用无关材料作正常解释。screen_review只核对已有分类，不把一般重复立成异常。无法回答时列出具体未核实事实。'
+ from backend.material_analysis.jobs import enabled as risk_enabled
+ if risk_enabled() and any(h.get('task_kind')!='request' for h in tasks):
+  from backend.tools.assessment_contract import RULES
+  ctx['risk_requirements']={k:v[1] for k,v in RULES.items()}
+  instruction+=' 本轮必须把材料事实和围串标风险分开：仅相似/复用、身份尾号或普通要求不能发布风险。先自主读取招标要求、相关附件和具体正常解释，不将这些常规动作交给用户。每项可增加risk对象：{decision:risk|explained|insufficient|needs_materials,rule_id:R01至R07,reason:具体异常,criteria:[{condition:风险条件原名,evidence_id:来源,quote:原文}],normal_checks:[{evidence_id:来源,quote:排除正常解释的原文}],anomaly:{evidence_id:来源,quote:具体异常原文},missing:[]}。criteria必须逐一回答risk_requirements对应条件。只支持相似事实时risk.decision=insufficient，不要求用户证明没有合法共同来源。仅在具体疑点缺少不可从现有材料取得的必要字段时列最小补材；不要把未提供可选材料当成缺项。status仍描述事实核实，risk独立描述风险判断。'
  seen_invalid=set()
  ctx['quotation_guidance']='计算记录与材料标注也是原文字符串；请直接复制其中连续字段（如metrics内部字段），不要截取字段后自行补上JSON花括号或重新组装对象。'
  while True:
@@ -396,7 +403,13 @@ def final_node(s):
  review_map={};reviewed={}
  if any(o.get('status') in ('supported','explained') for o in outcomes):
   cited={q['evidence_id'] for o in outcomes for q in o.get('facts',[])+o.get('normal_checks',[])}
-  review=call_json(s['run_id'],'独立复核每个outcome：引文是否逐字存在、是否支持task.statement、是否回答正常解释、主体/岗位/项目/标段是否相符。uploaded_record_fact仅核对上传记录明示事实，不要求银行验真或违法认定；screen_review允许依据双方标题、项目字段解释一般重复，不凭缺少模板就否定普通项目信息。pending是调查前状态，不是拒绝证据。material_gap必须回答所缺字段是否存在。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"具体理由"}]}。不得以工具成功代替内容判断。',{'phase':'independent_review','tasks':ctx['hypotheses'],'outcomes':outcomes,'sources':{eid:text for eid,text in ctx['source_excerpts'].items() if eid in cited},'source_roles':{eid:role for eid,role in ctx['source_roles'].items() if eid in cited}})
+  review_instruction='独立复核每个outcome：引文是否逐字存在、是否支持task.statement、是否回答正常解释、主体/岗位/项目/标段是否相符。uploaded_record_fact仅核对上传记录明示事实，不要求银行验真或违法认定；screen_review允许依据双方标题、项目字段解释一般重复，不凭缺少模板就否定普通项目信息。pending是调查前状态，不是拒绝证据。material_gap必须回答所缺字段是否存在。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"具体理由"}]}。风险研判还须独立返回risk_valid布尔值：确有具体异常及适用范围、逐项条件和正常解释反证时才能true；仅支持重复、语义相似或图像复用事实时为false，不要求用户排除所有可能的公共来源。不得以工具成功代替内容判断。'
+  review_context={'phase':'independent_review','tasks':[{k:h.get(k) for k in ('id','statement','scope','task_kind','normal_explanations')} for h in ctx['hypotheses']],'outcomes':outcomes,'sources':{eid:text for eid,text in ctx['source_excerpts'].items() if eid in cited},'source_roles':{eid:role for eid,role in ctx['source_roles'].items() if eid in cited}}
+  if all(h.get('task_kind')=='request' for h in tasks):
+   review_instruction='独立核对引文、主体及缺项。只判断上传事实。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"依据"}]}。'
+   review_context['tasks']=[{k:h.get(k) for k in ('id','statement','scope')} for h in ctx['hypotheses']]
+   review_context.pop('source_roles',None)
+  review=call_json(s['run_id'],review_instruction,review_context)
   reviewed={v.get('hypothesis_id'):v for v in review.get('reviews',[])}
   review_map={k:v.get('valid') is True for k,v in reviewed.items()}
   for o in outcomes:
@@ -420,12 +433,17 @@ def final_node(s):
    if owners and len(owners)<len(set(task.get('subjects',[]))):raise ValueError('invalid_evidence_reference')
  allowed=set(s.get('evidence_ids',[]))|set(ctx.get('source_excerpts',{}))
  completed=close(r['case_id'],tasks,outcomes,allowed,lambda task,out:review_map.get(task['id'],False))
+ if risk_enabled():
+  from backend.material_analysis.adjudication import model_gate
+  for h in completed:
+   out=next(o for o in outcomes if o['hypothesis_id']==h['id']);h['risk']=model_gate(r['case_id'],h,out,reviewed.get(h['id'],{}))
+   if h.get('task_kind') in ('material_analysis','discovery') and h['risk']['decision']=='insufficient' and h['status']!='incomplete':h.update(status='closed',unresolved=[],stop_reason='已完成对应核对，未取得足以发布围串标风险的具体异常依据。')
  updates={h['id']:h for h in completed};merged=[updates.get(h['id'],h) for h in s['hypotheses']]
  store.save_tasks(s['run_id'],merged)
- for h in completed:store.emit(s['run_id'],'task_completed',{'task_id':h['id'],'status':h['status'],'reason':h['stop_reason'],'completed':sum(t['status'] in ('supported','explained') for t in merged),'total':len(merged)})
+ for h in completed:store.emit(s['run_id'],'task_completed',{'task_id':h['id'],'status':h['status'],'reason':h['stop_reason'],'completed':sum(t['status'] in ('supported','explained','closed') for t in merged),'total':len(merged)})
  # Direct callers receive the same result shape; queue execution publishes once
  # all items have reached a meaningful state.
- final={'claims':[],'hypotheses':merged,'missing':[x for h in merged for x in h['unresolved']],'counter_tools_completed':bool(s.get('counter_done')),'counterchecked':all(h['status'] in ('supported','explained') for h in merged),'investigation_status':'completed' if all(h['status'] in ('supported','explained') for h in merged) else 'waiting_input'}
+ final={'claims':[],'hypotheses':merged,'missing':[x for h in merged for x in h['unresolved']],'counter_tools_completed':bool(s.get('counter_done')),'counterchecked':all(h['status'] in ('supported','explained','closed') for h in merged),'investigation_status':'completed' if all(h['status'] in ('supported','explained','closed') for h in merged) else 'waiting_input'}
  if not s.get('active_ids'):
   from backend.agent.assessment_updates import publish
   publish(r,json.loads(r['screen_json']),merged,final['investigation_status'])
@@ -441,14 +459,14 @@ def select_task(s):
  if current.get('tool'):
   summary=[x for x in summary if x['tool']==current['tool'] and (not current.get('inputs',{}).get('a') or x.get('inputs')==current['inputs'])]
  elif current.get('task_kind')!='screen_review':summary=[]
- store.emit(s['run_id'],'task_started',{'task_id':current['id'],'statement':current['statement'],'completed':sum(h['status'] in ('supported','explained') for h in tasks),'total':len(tasks)})
+ store.emit(s['run_id'],'task_started',{'task_id':current['id'],'statement':current['statement'],'completed':sum(h['status'] in ('supported','explained','closed') for h in tasks),'total':len(tasks)})
  return {'active_ids':[current['id']],'summary':summary,'tool_history':[],'tool_summary':{},'steps':0,'counter_done':False,'counter_done_keys':[],'counter_evidence':[],'counter_failed':False,'queue_complete':False,'read_ranges':{}}
 
 
 def finish_queue(s):
  r=store.check_run(s['run_id']);tasks=s.get('hypotheses',[]);waiting=any(h['status']=='needs_materials' for h in tasks);failed=any(h['status'] in ('pending','incomplete') for h in tasks)
  status='failed' if failed else 'waiting_input' if waiting else 'completed'
- final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks or s.get('material_discovery',{}).get('checked') else 'rules_only','discovery':s.get('material_discovery',{})}
+ final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained','closed') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained','closed') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks or s.get('material_discovery',{}).get('checked') else 'rules_only','discovery':s.get('material_discovery',{})}
  from backend.material_analysis.investigation import publish_results
  publish_results(r,tasks)
  from backend.agent.assessment_updates import publish
@@ -457,7 +475,7 @@ def finish_queue(s):
   complete=any(g.get('status')=='ok' for g in json.loads(r.get('screen_json') or '{}').get('results',[]))
   final['rule_summary']=('在已完成的规则检查范围内，未发现需进一步调查的线索。本次未开展模型深度核查。' if complete else '当前材料尚未形成完整有效的规则检查结果，请核对初筛覆盖范围。本次未开展模型深度核查。') if s.get('documents') else '尚无可核查的材料，请先导入材料并确认信息。本次未开展模型深度核查。'
  store.save_tasks(s['run_id'],tasks);store.update(s['run_id'],status=status,final_json=json.dumps(final,ensure_ascii=False),error_code='unresolved_task' if failed else None)
- store.emit(s['run_id'],status,{'claims':0,'completed':sum(h['status'] in ('supported','explained') for h in tasks),'total':len(tasks),'missing':final['missing']})
+ store.emit(s['run_id'],status,{'claims':0,'completed':sum(h['status'] in ('supported','explained','closed') for h in tasks),'total':len(tasks),'missing':final['missing']})
  return {'final':final,'queue_waiting':waiting and not failed}
 
 

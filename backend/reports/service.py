@@ -76,18 +76,34 @@ def snapshot(case_id,synthetic):
   max_review=c.execute('SELECT COALESCE(MAX(r.rowid),0) FROM finding_reviews r JOIN case_finding_versions v ON v.id=r.version_id WHERE v.case_id=?',(case_id,)).fetchone()[0]
   run=c.execute('SELECT id,status,material_revision FROM agent_runs WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(case_id,rev)).fetchone()
  from backend.material_analysis.jobs import enabled
- extra=[];analysis_revision=0
+ extra=[];analysis_revision=0;risk_summary=None
  if enabled():
   from backend.material_analysis.store import current,read_source,text,manifest,digest
-  extra=current(case_id,digest(manifest(case_id)))
+  from backend.api.material_analysis import view
+  projection=view(case_id);risk_summary={k:projection[k] for k in ('summary','active_count','material_count','items','material_requests','status','deep_status','scope_notice','reviewed_exclusions','specified_results')}
+  # Reports include all pages, bound to the same projection snapshot.
+  offset=projection['next_offset']
+  while offset is not None:
+   page=view(case_id,offset,snapshot_ref=projection['snapshot_ref']);risk_summary['items']+=page['items'];offset=page['next_offset']
+  visible={r['id'] for r in risk_summary['items']};findings=[f for f in findings if f['id'] in visible]
+  extra=[r for r in current(case_id,digest(manifest(case_id))) if r['id'] in visible]
   for item in extra:
    for eid in item['evidence_ids']:
     if eid.startswith('material:'):
      source=read_source(case_id,eid);payload=source['payload'];evidence[eid]={'id':eid,'file_id':source['file_id'],'name':source['name'],'excerpt':text(case_id,eid),'source_location':payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox')}}
+  for item in [*risk_summary['items'],*risk_summary.get('specified_results',[])]:
+   for eid in item['evidence_ids']:
+    if eid in evidence:continue
+    if eid.startswith('material:'):
+     source=read_source(case_id,eid);p=source['payload'];evidence[eid]={'id':eid,'file_id':source['file_id'],'name':source['name'],'excerpt':text(case_id,eid),'source_location':p.get('location') or {'page':p.get('page'),'bbox':p.get('bbox')}}
+    else:
+     with db() as c:original=c.execute('SELECT e.*,f.name FROM evidence_records e JOIN files f ON f.id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
+     if not original or not verify_id(case_id,eid,{}):raise ValueError('报告依据已失效')
+     evidence[eid]={**dict(original),'source_location':json.loads(original['source_location'])}
   with db() as c:analysis_revision=c.execute('SELECT COALESCE(MAX(sequence),0) FROM material_publications WHERE case_id=?',(case_id,)).fetchone()[0]
  if report_stamp(case_id)!=initial_stamp:raise ValueError('读取期间材料、核查或复核已变化，请重试')
  max_review=initial_stamp[1]
- return redact_snapshot({'material_analysis':extra,'analysis_revision':analysis_revision,'case':dict(case),'material_revision':rev,'screen_id':screen['id'],'review_revision':max_review,'run':dict(run) if run else None,'synthetic':bool(synthetic),'created_at':datetime.now(timezone.utc).isoformat(),'files':files,'screen':result,'findings':findings,'historical_findings':historical,'unresolved':unresolved,'evidence':evidence})
+ return redact_snapshot({'risk_summary':risk_summary,'material_analysis':extra,'analysis_revision':analysis_revision,'case':dict(case),'material_revision':rev,'screen_id':screen['id'],'review_revision':max_review,'run':dict(run) if run else None,'synthetic':bool(synthetic),'created_at':datetime.now(timezone.utc).isoformat(),'files':files,'screen':result,'findings':findings,'historical_findings':historical,'unresolved':unresolved,'evidence':evidence})
 
 def redact_snapshot(value):
  if isinstance(value,dict):return {key:redact_snapshot(item) for key,item in value.items()}

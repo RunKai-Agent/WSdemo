@@ -1,0 +1,236 @@
+"""Evidence-bound business decisions. Similarity is never a publication criterion."""
+import json,re,hashlib
+from decimal import Decimal
+from backend.material_analysis.presentation import prose
+VERSION='risk-adjudication-v1'
+RULES={'R01':'本次投标编制或办理人员关联','R02':'本次拟派管理人员身份关联','R03':'本次投标主体信息错置','R04':'自主材料共同异常','R05':'自主报价呈异常规律','R06':'保证金付款来源关联','R07':'可比历史行为异常'}
+
+def norm(s):return re.sub(r'\s+','',str(s)).strip('。；;')
+def field(text,label):
+ m=re.search(r'(?:'+label+r')[：:]\s*([^；;，,。\n]{1,100})',text)
+ return m.group(1).strip() if m else ''
+def key(*values):return hashlib.sha256(json.dumps(values,ensure_ascii=False,sort_keys=True).encode()).hexdigest()[:32]
+def ordinary(text):
+ value=norm(text)
+ if not value:return True
+ title=re.sub(r'(?:招标|投标|采购|响应)文件|项目名称[：:]|项目编号[：:]|标段编号[：:]|第\d+页','',value)
+ if len(value)<65 and re.search(r'(?:招标|投标|采购|响应)文件$',value) and not re.search(r'[；。×=]',value):return True
+ if re.fullmatch(r'(?:项目名称|项目编号|标段编号)[：:][^；。]+',value):return True
+ generic=('洒水','喷雾','降尘','抑尘','扬尘','运输车辆','运料车辆','遮盖','覆盖','安全文明施工','保质保量','质量管理','环境保护','售后服务','按时完成')
+ return len(value)<80 and sum(w in value for w in generic)>=2 and not re.search(r'\d|型号|编号|计算|错|项目名称',value)
+def history(text):return bool(re.search(r'历史业绩|往年|上年度|其他项目|另一标段|仅作示例|参考示例',text)) and not bool(re.search(r'本次(?:职责|拟派|项目经理|编制|授权|办理)',text))
+def result(status,reason,docs=(),rule=None,signature='',criteria=(),normal=(),missing=()):
+ refs=list(dict.fromkeys(d['ref'] for d in docs if d.get('ref')))
+ subjects=sorted({d['bidder'] for d in docs if d.get('bidder')})
+ return {'version':VERSION,'decision':status,'fact_state':'grounded' if refs else 'unverified','rule_id':rule,'title':RULES.get(rule,'材料检查结论'),'reason':prose(reason),'subjects':subjects,'lot_id':next((d.get('lot') for d in docs if d.get('lot')),''),'evidence_ids':refs,'criteria':list(criteria),'normal_checks':list(normal),'missing':list(missing),'fact_key':key(rule,subjects,next((d.get('lot') for d in docs if d.get('lot')),''),signature) if rule else key(status,signature,refs)}
+def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
+ """Pure, testable rules over verified source records, never model-authored metadata."""
+ payload=payload or {};bids=[d for d in docs if d.get('role')!='tender_template'];templates=[d for d in docs if d.get('role')=='tender_template']
+ if payload.get('invalid') or payload.get('execution')=='incomplete':return result('incomplete','来源或检查尚未完成，不能作出风险结论。',docs)
+ if len({d.get('bidder') for d in bids if d.get('bidder')})<2:return result('insufficient','现有对应未建立两个竞争投标主体的本次异常事实。',docs)
+ lots={d.get('lot') for d in bids if d.get('lot')}
+ if len(lots)>1 or scope!='single' and (len(lots)!=1 or any(not d.get('lot') for d in bids)):return result('insufficient','双方未建立同一本次标段范围，不发布风险。',docs)
+ if any(d.get('quality') and any('ocr' in str(q).lower() or 'verify' in str(q).lower() for q in d['quality']) for d in bids):return result('insufficient','识别内容尚需对照原图确认，不将识别差异当成共同错误。',docs)
+ texts=[d.get('text','') for d in bids];ttexts=[d.get('text','') for d in templates]
+ # A matching requirement is an explanation only when that requirement actually exists.
+ if payload.get('public_template') or texts and all(any(norm(t)==norm(text) for t in ttexts) for text in texts):return result('explained','双方内容来自已提供的共同要求或模板。',docs,normal=['已定位相同的招标或共同来源'])
+ has_departure=any(field(t,label) and any(field(d['text'],label) and field(d['text'],label)!=field(t,label) for d in templates) for t in texts for label in ('本项目名称','项目名称','项目编号','规范编号'))
+ if all(ordinary(t) for t in texts) and not has_departure:return result('explained','项目名称、文种或常用技术表述属于普通共同内容。',docs,normal=['正常标题、项目字段或常见表述'])
+ if all(history(t) for t in texts):return result('insufficient','对应来自历史或其他项目，未建立本次职责关联。',docs)
+ if all(re.search(r'依法组成联合体|本次联合体共同投标|合法共同供应|公共标准图|制造商[：:]|厂家资料[：:]|招标代理联系人[：:]',t) for t in texts) and not any(re.search(r'本次(?:拟派)?(?:项目经理|技术负责人|管理人员)|本次(?:编制人|办理人|授权代表)|本次投标落款|[×*].*=',t) for t in texts):return result('explained','材料明确记载联合体、厂家或公共资料语境，单凭该对应不构成本次异常。',docs,normal=['明确的引用或共同服务语境'])
+ # Full declared identifiers, not names or masked suffixes. Claim only what records establish.
+ for i,a in enumerate(bids):
+  for b in bids[i+1:]:
+   if a['bidder']==b['bidder'] or a.get('file_id',a['ref'])==b.get('file_id',b['ref']):continue
+   x,y=a.get('text',''),b.get('text','');pair=[a,b];code=field(x,'证件编号|身份编号')
+   same=bool(re.fullmatch(r'[0-9A-Za-z]{15,18}',code)) and code==field(y,'证件编号|身份编号')
+   if same and not history(x) and not history(y):
+    for rule,pattern in [('R01',r'本次(?:编制人|办理人|授权代表)|本次职责[：:]\s*(?:编制|办理).*?(?:本次|本标段|投标)'),('R02',r'本次(?:拟派)?(?:项目经理|技术负责人|管理人员)')]:
+     if re.search(pattern,x) and re.search(pattern,y):
+      return result('risk','、'.join(sorted({a['bidder'],b['bidder']}))+'的本次'+('编制/办理记录' if rule=='R01' else '拟派管理人员记载')+'使用同一完整证件编号；已核对本次职责及标段，非仅同名或历史任职。',pair,rule,code,criteria=['两个不同投标人','本次职责明确','完整编号一致','相同标段'],normal=['已检查姓名巧合、历史职责和不同标段'])
+   account=field(x,'付款账户');payer=field(x,'付款户名')
+   if account and payer and account==field(y,'付款账户') and payer==field(y,'付款户名') and re.fullmatch(r'[0-9]{10,32}',account) and all('保证金' in t and re.search(r'(?:资金方向|交易方向)[：:]\s*(?:支出|转出)',t) for t in (x,y)):
+    return result('risk','双方上传保证金记录记载相同完整付款账户和付款户名，均为本次保证金支出；不是相同收款账户。',pair,'R06',key(account,payer),criteria=['完整付款账户及户名一致','保证金性质','支出方向','项目标段一致'],normal=['已区分付款与收款'])
+   for match in re.finditer(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)',x):
+    expression=match.group();actual=Decimal(match[1])*Decimal(match[2])
+    if expression in y and actual!=Decimal(match[3]) and not any(norm(expression) in norm(t) for t in ttexts):
+     return result('risk',f"双方均记载“{expression}”，复算应为{actual}。"+('已比对上传模板，模板不含此错误。' if templates else '未提供共同模板；仅判断共同计算错误，未认定编制来源。'),pair+templates,'R04',norm(expression),criteria=['不同投标人','相同计算错误','Decimal已复算']+(['已提供模板未带入此错误'] if templates else []),normal=['已提供模板/共同要求已比对'] if templates else [])
+   for label in ('本项目名称','项目名称','项目编号','规范编号','要求参数'):
+    v=field(x,label)
+    if not v or v!=field(y,label) or history(x) or history(y):continue
+    ref=next((d for d in templates if field(d['text'],label) and field(d['text'],label)!=v),None)
+    if ref and (label!='要求参数' or re.search(r'必须等于|不得偏离|固定参数|仅允许|精确规定',ref['text'])) and not (label=='要求参数' and re.search(r'至少|不低于|最低|允许|≥|≤',ref['text'])):
+     return result('risk',f"双方本次材料的{label}均写为“{v}”，而招标原文为“{field(ref['text'],label)}”；相同偏离有明确参照，已排除历史业绩语境。",pair+[ref],'R04',label+v,criteria=['相同本次字段','招标参照不同','不是标题文种变化'],normal=['已核对招标要求和历史引用'])
+ # Explicit competitor content in a current compilation field, not general company mentions.
+ owners={d.get('bidder') for d in bids}
+ for a in bids:
+  text=a.get('text','');other=field(text,'本次编制单位|本次投标落款|本次投标人联系方式单位')
+  declared=field(text,'本次投标人名称|投标人名称')
+  if other and other in owners and other!=a['bidder'] and declared==a['bidder'] and not history(text):
+   counterparts=[d for d in bids if d['bidder']==other]
+   if counterparts:return result('risk',f"{a['bidder']}的本次投标声明仍记载自身，但本次编制/落款字段写入竞争投标人{other}；不是一般厂家或业绩名称引用。",[a,counterparts[0]],'R03',other,criteria=['本次自主字段','自身声明与竞争方字段同时存在','另一投标人有来源'],normal=['不是仅凭人工标注推断归属'])
+ if quote:
+  if quote.get('normal_rate'):return result('explained','该报价规律由已提供的统一费率或指定计价依据解释。',docs,normal=['明确的统一计价依据'])
+  rows=quote.get('rows',[])
+  if quote.get('autonomous') and len(rows)>=5 and quote.get('valid_count',0)>=5 and len({Decimal(str(r[0])) for r in rows})>=5 and all(Decimal(str(r[0]))>0 and Decimal(str(r[1]))>0 for r in rows):
+   ratios={Decimal(str(b))/Decimal(str(a)) for a,b in rows};diffs={Decimal(str(b))-Decimal(str(a)) for a,b in rows}
+   if len(ratios)==1 or len(diffs)==1:return result('risk',f"双方{len(rows)}项独立有效自主单价出现稳定的"+('固定比例' if len(ratios)==1 else '固定价差')+'；已对齐计价口径，并核对本次自主报价要求。',docs,'R05',str(sorted(ratios)) if len(ratios)==1 else str(sorted(diffs)),criteria=['足量独立条目','币种单位口径已对齐','本次自主报价要求','规律已复算'],normal=['统一费率/指定价与舍入按上传依据核查'])
+ if kind=='visual':return result('insufficient','仅建立图像复用或几何对应事实，尚无具体本次异常依据。',docs)
+ if all(re.search(r'作者[：:]\s*(?:User|Admin)|WPS Office|Microsoft Word',t) for t in texts):return result('explained','默认作者或通用生成软件一致，不作为共同编制依据。',docs)
+ return result('insufficient','现有材料仅支持相同字段、文字或语义对应，未建立具体异常事实。',docs)
+
+def documents(cid,refs):
+ from backend.db import db
+ from backend.material_analysis import store
+ result=[]
+ for ref in dict.fromkeys(refs):
+  if ref.startswith('material:'):
+   s=store.read_source(cid,ref);p=s['payload']
+   if s['kind']=='relation':
+    result.extend(documents(cid,p.get('parents',[])));continue
+   with db() as c:meta=c.execute('SELECT role,bidder_id,NULL AS lot_id FROM document_metadata WHERE file_id=?',(s['file_id'],)).fetchone()
+   result.append({'ref':ref,'file_id':s['file_id'],'text':p.get('text',p.get('record','')),'role':meta['role'],'bidder':meta['bidder_id'] or field(p.get('text',''),'投标人名称|投标人'),'lot':meta['lot_id'] or p.get('lot',''),'quality':p.get('quality',[]) or p.get('location',{}).get('quality_flags',[])})
+  else:
+   from backend.agent.graph import verify_id
+   if not verify_id(cid,ref,{}):raise ValueError('invalid_evidence_reference')
+   with db() as c:s=c.execute('SELECT e.excerpt,e.file_id,e.source_location,m.role,m.bidder_id,NULL AS lot_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(ref,cid)).fetchone()
+   if s:result.append({'ref':ref,'file_id':s['file_id'],'text':s['excerpt'],'role':s['role'],'bidder':s['bidder_id'],'lot':s['lot_id'],'quality':json.loads(s['source_location']).get('quality_flags',[])})
+ with db() as c:
+  for d in result:
+   lot=c.execute('SELECT lot_id FROM s8_document_lots WHERE case_id=? AND file_id=? ORDER BY id DESC LIMIT 1',(cid,d['file_id'])).fetchone()
+   if lot:d['lot']=lot[0]
+ return list({d['ref']:d for d in result}.values())
+
+def evaluate(cid,refs,kind='semantic',payload=None,extra_refs=()):
+ from backend.db import db
+ try:docs=documents(cid,[*refs,*extra_refs])
+ except (LookupError,ValueError,OSError):return result('incomplete','来源暂不可用，未作出风险判断。')
+ with db() as c:scope=c.execute('SELECT mode,lot_id FROM project_lot_scope WHERE case_id=?',(cid,)).fetchone()
+ if scope and scope['mode']=='single':
+  for d in docs:
+   if not d.get('lot'):d['lot']=scope['lot_id'] or '__whole_project__'
+ return judge(docs,kind,payload,scope['mode'] if scope else 'unknown')
+
+def row_decision(cid,row):
+ """Read only a decision that is bound to current source hashes; legacy states aren't proofs."""
+ from backend.material_analysis import store,index
+ refs=row.get('evidence_ids',[]);p=row.get('payload',{})
+ current=p.get('judgment')
+ if current and current.get('version')==VERSION:
+  if not all(store.verify(cid,e) if e.startswith('material:') else __import__('backend.agent.graph',fromlist=['verify_id']).verify_id(cid,e,{}) for e in dict.fromkeys(refs+current.get('evidence_ids',[]))):return result('incomplete','来源暂不可用，未作出风险判断。')
+  return current
+ templates=[d['id'] for d in index.items(cid,row['revision'],'text') if d['role']=='tender_template']
+ return evaluate(cid,refs,row.get('kind','semantic'),p,templates)
+
+def scan(job,check):
+ from backend.material_analysis import store,index
+ from backend.db import db
+ sources=index.items(job['case_id'],job['revision'],'text');refs=[s['id'] for s in sources];all_docs=documents(job['case_id'],refs)
+ with db() as c:scope=c.execute('SELECT mode,lot_id FROM project_lot_scope WHERE case_id=?',(job['case_id'],)).fetchone()
+ for d in all_docs:
+  if not d.get('lot') and scope and scope['mode']=='single':d['lot']=scope['lot_id'] or '__whole_project__'
+ templates=[d for d in all_docs if d['role']=='tender_template'];bids=[d for d in all_docs if d['role']!='tender_template'];seen=set();n=0
+ import itertools
+ for a,b in itertools.combinations(bids,2):
+  check()
+  if a['file_id']==b['file_id'] or not any(re.search(r'本次|保证金|[×*]|项目名称|项目编号|规范编号',d['text']) for d in (a,b)):continue
+  decision=judge([a,b,*templates],scope=scope['mode'] if scope else 'unknown')
+  if decision['decision']!='risk' or decision['fact_key'] in seen:continue
+  seen.add(decision['fact_key']);store.publish(job['case_id'],job['revision'],job['input_key'],'discovery',{'title':decision['title'],'reason':decision['reason']},decision['evidence_ids'],stable_key=decision['fact_key']);n+=1
+ current=store.current(job['case_id']);existing={r['stable_key'] for r in current if r['input_key']==job['input_key']}
+ migrated=0
+ for old in current:
+  check()
+  if old['input_key']==job['input_key'] or old['stable_key'] in existing:continue
+  decision=row_decision(job['case_id'],old)
+  p={**old['payload'],'title':decision['title'],'reason':decision['reason'],'reclassified_from':old['id']};p.pop('agent_judgment',None)
+  store.publish(job['case_id'],job['revision'],job['input_key'],old['kind'],p,old['evidence_ids'],stable_key=old['stable_key']);existing.add(old['stable_key']);migrated+=1
+ return {'risk_facts':n,'reclassified_records':migrated,'judgment_version':VERSION}
+
+def model_gate(cid,task,outcome,review):
+ """The second model reviews the risk inference; content membership alone cannot approve it."""
+ from backend.material_analysis import index
+ from backend.db import db
+ refs=list(dict.fromkeys([*task.get('evidence_ids',[]),*[q['evidence_id'] for q in outcome.get('facts',[])],*[q['evidence_id'] for q in outcome.get('normal_checks',[])]]))
+ with db() as c:rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(cid,)).fetchone()[0]
+ templates=[d['id'] for d in index.items(cid,rev,'text') if d['role']=='tender_template']
+ decision=evaluate(cid,refs,'discovery',{},templates)
+ proposal=outcome.get('risk') or {}
+ if decision['decision']=='risk':
+  # A valid factual assessment doesn't undo a deterministic error; actual contrary
+  # source content is included above and can explain it before this point.
+  return decision
+ if proposal.get('decision') not in ('risk','needs_materials'):return decision
+ rule=proposal.get('rule_id')
+ if rule not in RULES:return decision
+ if not review.get('valid') or review.get('risk_valid') is not True:return decision
+ # All asserted criteria need their own literal quotes, including scope and normal explanations.
+ from backend.agent.claim_validation import source_text
+ from backend.tools.assessment_contract import RULES as REQUIREMENTS
+ conditions=proposal.get('criteria',[]);normal=proposal.get('normal_checks',[])
+ if {v.get('condition') for v in conditions}!={*REQUIREMENTS[rule][1]}:return decision
+ allowed=set(refs)
+ def grounded(values):
+  return bool(values) and all(v.get('evidence_id') in allowed and len(v.get('quote',''))>=4 and v['quote'] in source_text(cid,v['evidence_id']) for v in values)
+ if not grounded(conditions) or not grounded(normal):return decision
+ docs=documents(cid,refs);bids=[d for d in docs if d.get('role')!='tender_template'];owners={d.get('bidder') for d in bids if d.get('bidder')}
+ if len(owners)<2 or not decision.get('lot_id'):return decision
+ # The model must cite a substantive anomaly, not merely affirm two equal excerpts.
+ joined='\n'.join(v.get('quote','') for v in conditions)
+ anomaly=proposal.get('anomaly',{})
+ if not grounded([anomaly]):return decision
+ content=anomaly['quote']
+ if ordinary(content) or re.fullmatch(r'.*(?:语义相似|图像对应|文字重复|姓名相同).*',content):return decision
+ if rule=='R04':
+  # Autonomous, specific matching choices need direct non-mandatory scope evidence.
+  autonomy=any(re.search(r'自主(?:设计|编制)|自行(?:设计|确定)|不作统一规定',v.get('quote','')) for v in conditions)
+  specifics=len(set(re.findall(r'\d+(?:\.\d+)?(?:米|台|人|天|小时|毫米|吨)',joined)))>=3
+  if not autonomy or not specifics or len(norm(content))<60:return decision
+ elif rule not in ('R03','R05','R07'):
+  # Identity and outgoing-payment rules have exact local gates above. A language
+  # model cannot invent a verified identity or bank direction that the tools lack.
+  return decision
+ if proposal['decision']=='needs_materials':
+  missing=proposal.get('missing',[])
+  if not missing or any(re.search(r'全部|证明.*没有|工商|社保|真实性|所有公共|是否模板',str(m)) for m in missing):return decision
+  return {**decision,'decision':'needs_materials','rule_id':rule,'title':RULES[rule],'missing':[prose(m) for m in missing],'reason':prose(proposal.get('reason',outcome['reason']))}
+ return {**decision,'decision':'risk','rule_id':rule,'title':RULES[rule],'reason':prose(proposal.get('reason',outcome['reason'])),'criteria':conditions,'normal_checks':normal,'fact_key':key(rule,sorted(owners),norm(content))}
+
+def legacy_decision(cid,item,screen):
+ """Re-evaluate old raw findings; old model 'supported' isn't a new risk decision."""
+ from backend.agent.graph import verify_id
+ from backend.tools.business_assessment import assess
+ from backend.material_analysis import index
+ from backend.db import db
+ detail=item.get('detail',{});refs=item.get('evidence_ids',[])
+ fresh=assess(screen,lambda e:verify_id(cid,e,{})) if screen.get('results') else {'issues':[]}
+ strong=next((i for i in fresh['issues'] if i['id']==detail.get('id') or set(i['evidence_ids'])==set(refs)),None)
+ if strong:
+  value=result('risk',strong['reason'],rule=strong['rule_id'],signature=strong['id'],criteria=strong.get('roles',[]))
+  return {**value,'title':strong['title'],'evidence_ids':refs,'subjects':strong['subjects'],'lot_id':strong['lot_id'],'fact_key':strong['id'],'fact_state':'grounded'}
+ with db() as c:rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(cid,)).fetchone()[0]
+ templates=[d['id'] for d in index.items(cid,rev,'text') if d['role']=='tender_template']
+ docs=documents(cid,[*refs,*templates])
+ if item.get('kind')=='analyze_quote_pattern':
+  group=next((g for g in screen.get('results',[]) if g['tool']=='analyze_quote_pattern' and set(refs)<=set(g.get('evidence_ids',[]))),None)
+  if group:
+   ts='\n'.join(d['text'] for d in docs if d['role']=='tender_template');metrics=group.get('metrics',{});rows=[[r['a_amount'],r['b_amount']] for r in metrics.get('items',[]) if r.get('a_amount') is not None and r.get('b_amount') is not None]
+   quote={'rows':rows,'valid_count':metrics.get('valid_count',0),'autonomous':bool(re.search(r'自主报价|自主填报|独立报价|自行填报',ts)),'normal_rate':bool(re.search(r'(?<!不采用)(?<!不按)(?<!无)统一费率|指定单价',ts))}
+   with db() as c:scope=c.execute('SELECT mode,lot_id FROM project_lot_scope WHERE case_id=?',(cid,)).fetchone()
+   for d in docs:
+    if not d.get('lot') and scope and scope['mode']=='single':d['lot']=scope['lot_id'] or '__whole_project__'
+   return judge(docs,'quote',scope=scope['mode'] if scope else 'unknown',quote=quote)
+ return evaluate(cid,refs,'semantic',{},templates)
+
+def needs_investigation(cid,row,decision):
+ if decision['decision']=='risk':return True
+ if decision['decision']!='insufficient':return False
+ docs=documents(cid,row['evidence_ids']);bids=[d for d in docs if d['role']!='tender_template'];texts=[d['text'] for d in bids]
+ if len(texts)<2 or all(ordinary(t) for t in texts):return False
+ # Identity ambiguity is investigated only in explicit current roles, not all names.
+ if all(re.search(r'本次(?:拟派|项目经理|编制|办理)',t) for t in texts):return True
+ # A text embedding or an isolated image match is never itself a reason to ask a user.
+ if row['kind'] in ('visual','discovery'):return False
+ shared=set(re.findall(r'\d+(?:\.\d+)?(?:米|台|人|天|小时|毫米|吨)',texts[0]))
+ for text in texts[1:]:shared&=set(re.findall(r'\d+(?:\.\d+)?(?:米|台|人|天|小时|毫米|吨)',text))
+ return len(shared)>=3 and min(map(len,texts))>=80

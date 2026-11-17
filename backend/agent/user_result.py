@@ -2,7 +2,7 @@
 import json,hashlib
 LABELS={'queued':'等待核查','running':'正在核查','completed':'核查完成','waiting_input':'需要补充材料','recoverable':'核查已暂停','failed':'本次核查未完成','cancelled':'本次核查已取消','partial':'仅完成部分核查'}
 ERRORS={'investigation_limit':'本轮核查达到执行限额，已保存结果。可继续未完成核查。','context_limit':'当前材料片段过长，本项尚未完成。请缩小指定核查范围后重试。','screen_not_ready':'规则初筛尚未完成，请到调查工作台继续初筛后重试。','model_not_configured':'调查服务尚未配置，请联系管理员。','materials_changed':'材料已变化，以下结果属于上次材料版本。','rules_changed':'检查规则已更新，请依据当前材料重新核查。','service_restarted':'服务重启，已保留核查进度，可继续未完成项。'}
-TASK_LABELS={'supported':'疑点得到支持','explained':'已有合理解释','needs_materials':'需要补充材料','incomplete':'尚未完成','pending':'尚未完成','superseded':'历史结果'}
+TASK_LABELS={'supported':'疑点得到支持','explained':'已有合理解释','needs_materials':'需要补充材料','incomplete':'尚未完成','pending':'尚未完成','superseded':'历史结果','closed':'未形成风险线索'}
 
 def build(run,tasks=None):
  old=json.loads(run.get('final_json') or '{}')
@@ -31,6 +31,21 @@ def build(run,tasks=None):
  for item in items:
   for field in ('subject','conclusion'):item[field]=prose(item[field])
   item['remaining']=[prose(v) for v in item['remaining']]
+ from backend.material_analysis.jobs import enabled
+ if enabled():
+  from backend.api.material_analysis import view
+  from backend.agent.graph import ENGINE_VERSION
+  current=screen.get('agent_engine_version')==ENGINE_VERSION
+  if current:
+   projection=view(run['case_id'],limit=100000);visible=[{'ref':r['id'],'label':r['label'],'status':'supported' if r['state']=='risk' else 'needs_materials','subject':r['title'],'conclusion':r['reason'],'sources':r['evidence_ids'],'remaining':r['remaining']} for r in projection['items']]
+   for h in tasks:
+    d=h.get('risk',{});state=d.get('decision')
+    if h.get('task_kind')!='request':continue
+    visible.append({'ref':h.get('id',''),'label':'发现风险线索' if state=='risk' else '需要补充材料' if h.get('status')=='needs_materials' else '指定核查结论','status':'supported' if state=='risk' else h.get('status','needs_materials'),'subject':prose(d.get('title') or h['statement']),'conclusion':prose(d.get('reason') or h.get('stop_reason','')),'sources':d.get('evidence_ids') or list(dict.fromkeys(h.get('support',[])+h.get('counterevidence',[]))),'remaining':[prose(v) for v in (d.get('missing') or h.get('unresolved',[]))]})
+   summary=projection['summary'];items=visible
+   completed=sum(h.get('status') in ('supported','explained','closed') for h in tasks)
+  else:
+   summary='这是旧判断规则保存的核查记录；当前风险结论请查看风险线索区。';items=[]
  return {'version':1,'label':('仍有事项待核实' if run['status']=='completed' and completed<total else LABELS.get(run['status'],'状态暂不可用')),'summary':summary,'basis':'rules_only' if rule_only else 'investigation','total':total,'completed':completed,'items':items,'missing':list(dict.fromkeys(prose(q) for h in tasks if h.get('status')=='needs_materials' for q in h.get('unresolved',[]))),'scope':{**scope_counts,'material_revision':run['material_revision'],'notice':'结论仅限已检查材料和事项，不构成串通或违法认定。未覆盖的范围请对照原规则初筛检查记录。'},'notice':ERRORS.get(run.get('error_code'),'本次核查未完成，已有材料和有效结果已保留。可重试未完成项。' if run['status'] in ('failed','partial') else ''),'can_continue':run.get('error_code')=='investigation_limit','continuation_key':hashlib.sha256((str(run.get('updated_at',''))+':'+str(run.get('model_calls',0))+':'+str(run.get('tool_calls',0))).encode()).hexdigest()[:24]}
 
 def save_partial(run_id,status,code):

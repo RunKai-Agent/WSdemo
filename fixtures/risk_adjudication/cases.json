@@ -1,0 +1,1503 @@
+{
+  "frozen_before_implementation": true,
+  "split_rule": "variant 3 is a frozen same-family synthetic variation, not independent real-case holdout accuracy",
+  "cases": [
+    {
+      "id": "N01-title",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "清岚0道路工程投标文件",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "清岚0道路工程投标文件",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "清岚0道路工程招标文件",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N01-project",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "项目名称：清岚0道路工程",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "项目名称：清岚0道路工程",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "项目名称：清岚0道路工程",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N01-dust",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "施工采用洒水降尘并覆盖运输车辆。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "施工使用喷雾抑尘，运输车辆遮盖。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N01-mandatory",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N01-name",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次项目经理：王明；证件编号：110101199001011237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次项目经理：王明；证件编号：110101199002021237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N01-history",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "历史业绩项目经理：张明；证件编号：110101199001011237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "历史业绩项目经理：张明；证件编号：110101199001011237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N01-supplier",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "制造商：共同设备有限公司；供应型号：A3。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "制造商：共同设备有限公司；供应型号：A3。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N01-default",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "作者：User；生成软件：WPS Office。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "作者：User；生成软件：WPS Office。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N01-reference",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "参考编号：GB50010-2010",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "参考编号：GB50010-2010",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N01-template_error",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N02-title",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "清岚1道路工程投标文件",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "清岚1道路工程投标文件",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "清岚1道路工程招标文件",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N02-project",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "项目名称：清岚1道路工程",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "项目名称：清岚1道路工程",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "项目名称：清岚1道路工程",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N02-dust",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "施工采用洒水降尘并覆盖运输车辆。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "施工使用喷雾抑尘，运输车辆遮盖。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N02-mandatory",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N02-name",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次项目经理：王明；证件编号：110101199001011237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次项目经理：王明；证件编号：110101199002021237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N02-history",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "历史业绩项目经理：张明；证件编号：110101199001011237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "历史业绩项目经理：张明；证件编号：110101199001011237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N02-supplier",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "制造商：共同设备有限公司；供应型号：A3。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "制造商：共同设备有限公司；供应型号：A3。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N02-default",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "作者：User；生成软件：WPS Office。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "作者：User；生成软件：WPS Office。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N02-reference",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "参考编号：GB50010-2010",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "参考编号：GB50010-2010",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N02-template_error",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N03-title",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "清岚2道路工程投标文件",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "清岚2道路工程投标文件",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "清岚2道路工程招标文件",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N03-project",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "项目名称：清岚2道路工程",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "项目名称：清岚2道路工程",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "项目名称：清岚2道路工程",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N03-dust",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "施工采用洒水降尘并覆盖运输车辆。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "施工使用喷雾抑尘，运输车辆遮盖。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N03-mandatory",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "围栏高度：2米；质量等级：合格。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "N03-name",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次项目经理：王明；证件编号：110101199001011237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次项目经理：王明；证件编号：110101199002021237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N03-history",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "历史业绩项目经理：张明；证件编号：110101199001011237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "历史业绩项目经理：张明；证件编号：110101199001011237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N03-supplier",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "制造商：共同设备有限公司；供应型号：A3。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "制造商：共同设备有限公司；供应型号：A3。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N03-default",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "作者：User；生成软件：WPS Office。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "作者：User；生成软件：WPS Office。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N03-reference",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "参考编号：GB50010-2010",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "参考编号：GB50010-2010",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "N03-template_error",
+      "expected": "explained",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "费用计算：17×23=398。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "P1-compiler",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次编制人：张明；证件编号：110101199001011237；本次职责：编制本标段投标文件。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次编制人：张明；证件编号：110101199001011237；本次职责：编制本标段投标文件。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P1-manager",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次项目经理：张明；证件编号：110101199001011237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次项目经理：张明；证件编号：110101199001011237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P1-mixed",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次投标人名称：甲有限公司；本次编制单位：乙有限公司；记录序号：0",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次投标人名称：乙有限公司；记录序号：0",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P1-arithmetic",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "施工费用计算：17×23=900。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "施工费用计算：17×23=900。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "本次费用按工程数量和单价分别计算。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "P1-payer",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "项目：道路工程；本次标段：L01；保证金回单；付款账户：6222020000000000；付款户名：共同公司；资金方向：支出。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "项目：道路工程；本次标段：L01；保证金回单；付款账户：6222020000000000；付款户名：共同公司；资金方向：支出。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P1-quote",
+      "expected": "risk",
+      "kind": "quote",
+      "docs": [
+        {
+          "text": "本次各项报价自主填报。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次各项报价自主填报。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "本次清单各项单价由投标人自主报价，不采用统一费率。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ],
+      "quote": {
+        "valid_count": 6,
+        "patterns": [
+          "固定比例"
+        ],
+        "normal_rate": false,
+        "autonomous": true,
+        "rows": [
+          [
+            13,
+            26
+          ],
+          [
+            26,
+            52
+          ],
+          [
+            39,
+            78
+          ],
+          [
+            52,
+            104
+          ],
+          [
+            65,
+            130
+          ],
+          [
+            78,
+            156
+          ]
+        ]
+      }
+    },
+    {
+      "id": "P2-compiler",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次编制人：张明；证件编号：110101199002021237；本次职责：编制本标段投标文件。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次编制人：张明；证件编号：110101199002021237；本次职责：编制本标段投标文件。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P2-manager",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次项目经理：张明；证件编号：110101199002021237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次项目经理：张明；证件编号：110101199002021237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P2-mixed",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次投标人名称：甲有限公司；本次编制单位：乙有限公司；记录序号：1",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次投标人名称：乙有限公司；记录序号：1",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P2-arithmetic",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "施工费用计算：18×23=901。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "施工费用计算：18×23=901。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "本次费用按工程数量和单价分别计算。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "P2-payer",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "项目：道路工程；本次标段：L01；保证金回单；付款账户：6222020000000001；付款户名：共同公司；资金方向：支出。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "项目：道路工程；本次标段：L01；保证金回单；付款账户：6222020000000001；付款户名：共同公司；资金方向：支出。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P2-quote",
+      "expected": "risk",
+      "kind": "quote",
+      "docs": [
+        {
+          "text": "本次各项报价自主填报。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次各项报价自主填报。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "本次清单各项单价由投标人自主报价，不采用统一费率。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ],
+      "quote": {
+        "valid_count": 6,
+        "patterns": [
+          "固定比例"
+        ],
+        "normal_rate": false,
+        "autonomous": true,
+        "rows": [
+          [
+            14,
+            28
+          ],
+          [
+            28,
+            56
+          ],
+          [
+            42,
+            84
+          ],
+          [
+            56,
+            112
+          ],
+          [
+            70,
+            140
+          ],
+          [
+            84,
+            168
+          ]
+        ]
+      }
+    },
+    {
+      "id": "P3-compiler",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次编制人：张明；证件编号：110101199003031237；本次职责：编制本标段投标文件。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次编制人：张明；证件编号：110101199003031237；本次职责：编制本标段投标文件。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P3-manager",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次项目经理：张明；证件编号：110101199003031237",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次项目经理：张明；证件编号：110101199003031237",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P3-mixed",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "本次投标人名称：甲有限公司；本次编制单位：乙有限公司；记录序号：2",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次投标人名称：乙有限公司；记录序号：2",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P3-arithmetic",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "施工费用计算：19×23=902。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "施工费用计算：19×23=902。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "本次费用按工程数量和单价分别计算。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ]
+    },
+    {
+      "id": "P3-payer",
+      "expected": "risk",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "项目：道路工程；本次标段：L01；保证金回单；付款账户：6222020000000002；付款户名：共同公司；资金方向：支出。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "项目：道路工程；本次标段：L01；保证金回单；付款账户：6222020000000002；付款户名：共同公司；资金方向：支出。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "P3-quote",
+      "expected": "risk",
+      "kind": "quote",
+      "docs": [
+        {
+          "text": "本次各项报价自主填报。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "本次各项报价自主填报。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        },
+        {
+          "text": "本次清单各项单价由投标人自主报价，不采用统一费率。",
+          "bidder": "",
+          "role": "tender_template",
+          "lot": "L01",
+          "ref": "t"
+        }
+      ],
+      "quote": {
+        "valid_count": 6,
+        "patterns": [
+          "固定比例"
+        ],
+        "normal_rate": false,
+        "autonomous": true,
+        "rows": [
+          [
+            15,
+            30
+          ],
+          [
+            30,
+            60
+          ],
+          [
+            45,
+            90
+          ],
+          [
+            60,
+            120
+          ],
+          [
+            75,
+            150
+          ],
+          [
+            90,
+            180
+          ]
+        ]
+      }
+    },
+    {
+      "id": "F-cross_lot",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ],
+      "different_lots": true
+    },
+    {
+      "id": "F-ocr",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ],
+      "ocr": true
+    },
+    {
+      "id": "F-only_image",
+      "expected": "insufficient",
+      "kind": "visual",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "F-low_texture",
+      "expected": "insufficient",
+      "kind": "visual",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ],
+      "quality": [
+        "纹理不足"
+      ]
+    },
+    {
+      "id": "F-fact_only",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "F-missing_source",
+      "expected": "incomplete",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ],
+      "invalid": true
+    },
+    {
+      "id": "F-shared_receiver",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "F-no_scope",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ],
+      "unknown_scope": true
+    },
+    {
+      "id": "F-public_picture",
+      "expected": "explained",
+      "kind": "visual",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ],
+      "public_template": true
+    },
+    {
+      "id": "F-budget_stop",
+      "expected": "incomplete",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ],
+      "execution": "incomplete"
+    },
+    {
+      "id": "F-missing_identity",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    },
+    {
+      "id": "F-unknown_common_source",
+      "expected": "insufficient",
+      "kind": "semantic",
+      "docs": [
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "甲有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "a"
+        },
+        {
+          "text": "资料对应事实，人员：王明；编号尾号：1237。",
+          "bidder": "乙有限公司",
+          "role": "bid",
+          "lot": "L01",
+          "ref": "b"
+        }
+      ]
+    }
+  ]
+}

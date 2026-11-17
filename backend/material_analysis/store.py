@@ -3,7 +3,7 @@ import hashlib,json,time,uuid
 from collections import OrderedDict
 from pathlib import Path
 from backend.db import db
-VERSION='material-analysis-v1'
+VERSION='material-analysis-v2-risk'
 _file_checks=OrderedDict()
 def file_valid(path,sha):
  try:
@@ -73,8 +73,20 @@ def source_signature(case_id,eid):
  if value['kind']=='relation':return digest(['relation',sorted(source_signature(case_id,e) for e in p.get('parents',[])),p.get('record')])
  return digest([value['file_id'],value['file_sha'],value['kind'],p.get('page'),p.get('bbox'),p.get('image_hash')])
 
-def publish(case_id,revision,input_key,kind,payload,evidence,state='clue',origin='screen',run_id=None,stable_key=None):
+def publish(case_id,revision,input_key,kind,payload,evidence,state='candidate',origin='screen',run_id=None,stable_key=None):
  if not evidence or not all(verify(case_id,e) if e.startswith('material:') else __import__('backend.agent.graph',fromlist=['verify_id']).verify_id(case_id,e,{}) for e in evidence):raise ValueError('invalid_evidence_reference')
+ from backend.material_analysis import adjudication,index
+ templates=[s['id'] for s in index.items(case_id,revision,'text') if s['role']=='tender_template']
+ decision=adjudication.evaluate(case_id,evidence,kind,payload,templates)
+ proposed=payload.get('agent_judgment',{})
+ if origin=='agent' and proposed.get('version')==adjudication.VERSION and set(proposed.get('evidence_ids',[]))<=set(evidence):decision=proposed
+ payload={**payload,'judgment':decision}
+ if decision['decision']=='risk':
+  evidence=list(dict.fromkeys([*evidence,*decision.get('evidence_ids',[])]));state='supported' if state=='supported' else 'clue'
+ elif decision['decision']=='explained':state='explained'
+ elif decision['decision']=='needs_materials':state='needs_materials'
+ elif state=='supported':state='fact_supported'
+ elif state not in ('candidate','incomplete'):state='candidate'
  signatures=[source_signature(case_id,eid) for eid in evidence]
  stable_key=stable_key or digest([kind,sorted(signatures),payload.get('question',payload.get('title'))])[:32]
  ident=digest([stable_key,revision,input_key,state,payload,evidence,origin,run_id])[:32]

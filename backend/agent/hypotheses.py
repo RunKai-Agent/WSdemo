@@ -17,7 +17,7 @@ class Hypothesis(BaseModel):
  support:list[str]=Field(default_factory=list)
  counterevidence:list[str]=Field(default_factory=list)
  actions:list[dict]=Field(default_factory=list)
- status:Literal['pending','supported','explained','needs_materials','incomplete','superseded']='pending'
+ status:Literal['pending','supported','explained','needs_materials','incomplete','superseded','closed']='pending'
  stop_reason:str=''
  material_revision:int
  rule_version:str
@@ -25,6 +25,7 @@ class Hypothesis(BaseModel):
  inputs:dict=Field(default_factory=dict)
  evidence_ids:list[str]=Field(default_factory=list)
  task_kind:str='clue'
+ risk:dict=Field(default_factory=dict)
 
 
 def build(snapshot):

@@ -47,11 +47,13 @@ def common_checks(job,check):
    for match in re.finditer(pattern,left):
     if match.group() in right:special.append(match.group())
   special=[s for s in special if not any(s in t for t in templates)]
-  for template_item in template_items:
-   template=template_item['payload']['text']
-   if left==right and 16<=len(left)<=240 and left!=template and difflib.SequenceMatcher(None,left,template).ratio()>=.92:
-    deviations=[left[i:j] for op,i,j,_,_ in difflib.SequenceMatcher(None,left,template).get_opcodes() if op!='equal' and 0<j-i<=3]
-    if deviations:special.append('共同偏离招标文本的短片段：'+'、'.join(deviations));template_refs.append(template_item['id'])
+  for label in ('本项目名称','项目名称','项目编号','规范编号'):
+   from backend.material_analysis.adjudication import field
+   value=field(left,label)
+   if value and value==field(right,label):
+    ref=next((t for t in template_items if field(t['payload']['text'],label) and field(t['payload']['text'],label)!=value),None)
+    if ref:special.append(label+'：'+value);template_refs.append(ref['id'])
+
   if special and any('ocr' in str(v).lower() for item in (a,b) for v in [*item['payload'].get('quality',[]),*item['payload'].get('location',{}).get('quality_flags',[])]):continue
   if special:
    publish(job,'special','不同投标材料存在共同特殊对应','共同对应内容：'+'；'.join(special)+'。具体异常仍需对照出处，不能仅凭相同就认定异常。',[a['id'],b['id'],*template_refs],shared=special);count+=1
@@ -69,5 +71,5 @@ def visual_checks(job,check):
   if not match['matched']:continue
   common=any(visual.compare(a['payload']['image_hash'],t['payload']['image_hash'])['matched'] and visual.compare(b['payload']['image_hash'],t['payload']['image_hash'])['matched'] for t in templates)
   refs=[a['id'],b['id']];payload={'title':'两份材料存在图像对应区域','reason':match['record'],'limitations':['不能据此判断印章真伪、同一签字人或共同扫描设备。','公共图件、厂家资料和合法共同来源仍需核查。',*[q for item in (a,b) for q in item['payload'].get('quality',[]) if re.search(r'[\u3400-\u9fff]',q)]],'comparison':match}
-  store.publish(job['case_id'],job['revision'],job['input_key'],'visual',payload,refs,state='explained' if common else 'clue');count+=1
+  store.publish(job['case_id'],job['revision'],job['input_key'],'visual',{**payload,'public_template':common},refs,state='explained' if common else 'candidate');count+=1
  return {'visual_pairs':count,'visual_comparisons':checked,'visual_scope':'覆盖可提取图像区域，低纹理/无法提取区域不视为已排除'}

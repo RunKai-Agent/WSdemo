@@ -1,7 +1,7 @@
 """One bounded compute worker; durable phases, idempotent publications and cancellation."""
 import json,os,threading,time,uuid
 from backend.db import db
-from backend.material_analysis import store,index,checks
+from backend.material_analysis import store,index,checks,adjudication
 _worker=None
 
 def enabled():return os.getenv('BIAOZHENG_MATERIAL_ANALYSIS','1')=='1'
@@ -42,7 +42,7 @@ def work(ident,stop=None,caller_check=None):
     last_manifest_check[0]=time.monotonic()
     if store.digest(store.manifest(row['case_id']))!=row['input_key']:raise InterruptedError('materials_changed')
   try:
-   stages=[('index',lambda:index.build(row['case_id'],check)),('semantic',lambda:checks.text_checks(row,check)),('visual',lambda:checks.visual_checks(row,check)),('special',lambda:checks.common_checks(row,check))]
+   stages=[('index',lambda:index.build(row['case_id'],check)),('semantic',lambda:checks.text_checks(row,check)),('visual',lambda:checks.visual_checks(row,check)),('special',lambda:checks.common_checks(row,check)),('judgment',lambda:adjudication.scan(row,check))]
    start=next((n for n,(name,_) in enumerate(stages) if name==row['phase']),0)
    for n,(name,action) in enumerate(stages[start:],start):
     check(True)
@@ -51,7 +51,7 @@ def work(ident,stop=None,caller_check=None):
      if name!='semantic' or str(exc)!='semantic_model_not_ready':raise
      coverage['semantic_scope']='语义模型尚未准备，文字语义部分未评估；其他能力独立执行。';coverage['semantic_unavailable']=True
     check(True)
-    with db() as c:c.execute('UPDATE material_analysis_jobs SET phase=?,progress=?,coverage_json=?,updated=? WHERE id=?',((stages[n+1][0] if n+1<len(stages) else 'ready'),(n+1)*25,store.dumps(coverage),time.time(),ident))
+    with db() as c:c.execute('UPDATE material_analysis_jobs SET phase=?,progress=?,coverage_json=?,updated=? WHERE id=?',((stages[n+1][0] if n+1<len(stages) else 'ready'),(n+1)*20,store.dumps(coverage),time.time(),ident))
    with db() as c:c.execute("UPDATE material_analysis_jobs SET status=?,error=?,updated=? WHERE id=? AND status='running'",('failed' if coverage.get('semantic_unavailable') else 'completed','semantic_model_not_ready' if coverage.get('semantic_unavailable') else None,time.time(),ident))
   except Exception as exc:
    code=str(exc) if str(exc) in ('semantic_model_not_ready','materials_changed','cancelled','service_stopped','caller_stopped','invalid_evidence_reference') else 'analysis_failed'

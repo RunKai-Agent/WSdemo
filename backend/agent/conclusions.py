@@ -16,6 +16,7 @@ class Outcome(BaseModel):
  facts:list[Quote]=Field(default_factory=list)
  normal_checks:list[Quote]=Field(default_factory=list)
  remaining:list[str]=Field(default_factory=list)
+ risk:dict=Field(default_factory=dict)
 
 def close(case_id,tasks,outcomes,allowed,semantic_review=None):
  indexed={};completed=[]
