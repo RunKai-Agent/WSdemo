@@ -87,3 +87,37 @@ class RiskTests(P3ApiTests):
    docs=[{'ref':b,'file_id':b,'bidder':b,'role':'bid','lot':'L','text':f'本次保证金；付款账户：{account}；付款户名：同一户名；{direction}'} for b in ('甲','乙')];self.assertNotEqual(policy.judge(docs)['decision'],'risk')
  def test_common_supplier_mention_does_not_hide_current_manager_identity(self):
   docs=[{'ref':b,'file_id':b,'bidder':b,'role':'bid','lot':'L','text':'制造商：某厂家；本次拟派项目经理：张明；证件编号：110101199001011237'} for b in ('甲','乙')];self.assertEqual(policy.judge(docs)['decision'],'risk')
+
+ def test_existing_initial_screen_owns_checks_retry_and_cancel(self):
+  self.add('甲.txt','费用：17×23=398。','bid','甲');self.add('乙.txt','费用：17×23=398。','bid','乙')
+  from backend.s9 import jobs as initial
+  response=self.client.post(f'/api/cases/{self.cid}/screen/jobs');self.assertEqual(response.status_code,202,response.text);jid=response.json()['id'];initial.work(jid)
+  status=self.client.get(f'/api/cases/{self.cid}/screen/jobs/{jid}').json();self.assertTrue(status['material_check']['pending'])
+  job=jobs.get(self.cid);jobs.work(job['id']);status=self.client.get(f'/api/cases/{self.cid}/screen/jobs/{jid}').json();self.assertFalse(status['material_check']['incomplete']);self.assertEqual(self.view()['active_count'],1)
+  with db() as c:c.execute("UPDATE material_analysis_jobs SET status='failed' WHERE id=?",(job['id'],))
+  jid=self.client.post(f'/api/cases/{self.cid}/screen/jobs').json()['id'];initial.work(jid);self.assertEqual(jobs.get(self.cid)['status'],'queued')
+  response=self.client.post(f'/api/cases/{self.cid}/screen/jobs/{jid}/cancel');self.assertEqual(response.status_code,200,response.text);self.assertEqual(jobs.get(self.cid)['status'],'cancelled')
+  jid=self.client.post(f'/api/cases/{self.cid}/screen/jobs').json()['id'];initial.work(jid);self.assertEqual(jobs.get(self.cid)['status'],'queued')
+ def test_empty_project_screen_status_still_loads(self):
+  response=self.client.get(f'/api/cases/{self.cid}/screen/jobs/latest');self.assertEqual(response.status_code,200,response.text);self.assertIsNone(response.json())
+
+ def test_prerequisite_index_retains_frozen_strong_risks_and_skips_plain_cells(self):
+  data=json.loads(Path('fixtures/risk_adjudication/cases.json').read_text())
+  for case in data['cases']:
+   if case['expected']!='risk' or case.get('quote'):continue
+   docs=[{**d,'file_id':d.get('file_id',d['ref'])} for d in case['docs']];bids=[d for d in docs if d['role']!='tender_template'];templates=[d for d in docs if d['role']=='tender_template']
+   with self.subTest(case=case['id']):self.assertTrue(any(policy.judge([a,b,*templates])['decision']=='risk' for a,b in policy.candidate_pairs(bids)))
+  plain=[{'ref':str(i),'file_id':str(i%2),'bidder':str(i%2),'role':'quote','lot':'L','text':str(i)} for i in range(400)];self.assertEqual(list(policy.candidate_pairs(plain)),[])
+
+ def test_partial_arithmetic_digits_are_not_the_same_error(self):
+  docs=[{'ref':b,'file_id':b,'bidder':b,'role':'bid','lot':'L','text':t} for b,t in [('甲','费用：17×23=398。'),('乙','费用：117×23=398。')]]
+  self.assertNotEqual(policy.judge(docs)['decision'],'risk');self.assertEqual(list(policy.candidate_pairs(docs)),[])
+  docs[1]['text']='费用：17 × 23 = 398。';self.assertEqual(policy.judge(docs)['decision'],'risk');self.assertEqual(len(list(policy.candidate_pairs(docs))),1)
+
+ def test_common_check_does_not_poll_each_irrelevant_cell_pair(self):
+  from backend.material_analysis import checks
+  items=[{'id':str(i),'file_id':str(i%2),'bidder_id':str(i%2),'role':'quote','payload':{'text':str(i),'lot':'L'}} for i in range(400)]
+  from unittest.mock import Mock
+  checkpoint=Mock()
+  with patch.object(index,'items',return_value=items):self.assertEqual(checks.common_checks({'case_id':self.cid,'revision':1},checkpoint)['special_pairs'],0)
+  self.assertEqual(checkpoint.call_count,0)

@@ -4,7 +4,8 @@ import {quoteDiagnostic} from './quote_diagnostic';
 import {pager,readable,toolNames} from './display_values';
 type Escape=(value:any)=>string;
 export class ScreenResults {
- private findings:any[]=[];private agent:any=null;
+ private findings:any[]=[];private agent:any=null;private integrated:(()=>{html:string,pending:boolean,incomplete?:boolean})|null=null;
+ setIntegrated(render:()=>{html:string,pending:boolean,incomplete?:boolean}){this.integrated=render}
  setAgent(run:any){this.agent=run}
  setFindings(items:any[]){this.findings=items}
  private result:any=null;private job:any=null;private files:any[]=[];private caseId='';
@@ -43,6 +44,7 @@ export class ScreenResults {
   const v=this.result?.presentation||{issues:a.issues.filter((i:any)=>i.investigation_status!=='explained').map((i:any)=>({...i,summary:i.title})),clues:[],tasks:[]};
   const lifecycle:Record<string,string>={queued:'规则初筛排队中',running:'规则初筛进行中',paused:'规则初筛已暂停',cancelled:'规则初筛已取消',failed:'规则初筛执行中断'};
   const title=lifecycle[this.job?.status]||(this.result?.stale?'上次规则初筛已完成':'规则初筛已完成');
+  if(this.integrated){const content=this.integrated();return `<section class="mb-3" data-business-assessment><h3 data-execution-state>${this.esc(content.pending&&!this.result?.stale?'规则初筛正在检查材料':content.incomplete?'规则初筛部分检查未完成':title)}</h3>${content.html}</section>`;}
   const p=this.page('issues',v.issues.length),cp=this.page('clues',v.clues.length),tp=this.page('tasks',v.tasks.length);
   const record=(i:any)=>`<article class="evidence"><strong>${this.esc(i.summary)}</strong>${i.lot_id?`<p class="text-secondary">标段 ${this.esc(i.lot_id)}</p>`:''}${i.group_index!=null?`<button class="btn btn-sm btn-link" data-locate-group="${i.group_index}">查看对应结果</button>`:''}${inlineReview(matchingFinding(this.findings,i.rule_id?'business:'+i.rule_id:'',i),this.esc)}${i.reason&&i.reason!==i.summary?`<details><summary>判断依据</summary><p>${this.esc(i.reason)}</p></details>`:''}${this.sources(i.evidence_ids||[],'summary:'+i.id)}</article>`;
   return `<section class="mb-3" data-business-assessment><h3 data-execution-state>${this.esc(title)}</h3><p data-result-counts>问题 ${v.issues.length} 项 · 线索 ${v.clues.length} 项 · 缺口 ${v.gap_count??v.tasks.length} 项${v.refresh_count?' · 待更新 '+v.refresh_count+' 项':''}${v.general_count?' · 一般重复内容 '+v.general_count+' 项':''}${!v.issues.length&&!v.clues.length&&!v.tasks.length?' · 无异常':''}</p><p class="text-secondary">Agent 深度调查：${this.esc(agentLabel)}</p>${v.issues.slice(p*10,(p+1)*10).map(record).join('')}${v.issues.length>10?pager(p,v.issues.length,10,'issues',this.esc):''}${v.clues.length?`<h4>调查线索</h4>${v.clues.slice(cp*10,(cp+1)*10).map(record).join('')}${v.clues.length>10?pager(cp,v.clues.length,10,'clues',this.esc):''}`:''}${v.tasks.length?`<h4>待处理事项</h4><div data-actionable-tasks>${v.tasks.slice(tp*10,(tp+1)*10).map((t:any)=>this.task(t)).join('')}</div>${v.tasks.length>10?pager(tp,v.tasks.length,10,'tasks',this.esc):''}`:''}</section>`;

@@ -3,7 +3,7 @@ import hashlib,json,time,uuid
 from collections import OrderedDict
 from pathlib import Path
 from backend.db import db
-VERSION='material-analysis-v2-risk'
+VERSION='material-analysis-v3-risk'
 _file_checks=OrderedDict()
 def file_valid(path,sha):
  try:

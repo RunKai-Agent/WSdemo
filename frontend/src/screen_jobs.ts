@@ -1,11 +1,11 @@
 type Api = (path:string, options?:RequestInit)=>Promise<any>;
 export class ScreenJobs {
  job:any=null;
- private generation=0;
+ private generation=0;private loadedResult='';
  private timer:ReturnType<typeof setTimeout>|null=null;
  private caseId='';
  constructor(private api:Api, private changed:()=>void,private finished:(result:any)=>Promise<void>,private failed:(message:string)=>void){}
- private active(){return this.job && ['queued','running'].includes(this.job.status)}
+ private active(){return this.job && (['queued','running'].includes(this.job.status)||this.job.material_check?.pending)}
  private clear(){if(this.timer)clearTimeout(this.timer);this.timer=null}
  dispose(){++this.generation;this.clear();this.job=null}
  async restore(caseId:string,notify=true){const generation=++this.generation;this.clear();this.caseId=caseId;this.job=null;const job=await this.api(`/api/cases/${caseId}/screen/jobs/latest`);if(generation!==this.generation)return;this.job=job;if(notify)this.changed();if(this.active())this.schedule(generation)}
@@ -24,7 +24,7 @@ export class ScreenJobs {
    const job=await this.api(`/api/cases/${caseId}/screen/jobs/${id}`);
    if(generation!==this.generation)return;
    this.job=job;
-   if(job.result_available){const result=await this.api(`/api/cases/${caseId}/screen/jobs/${id}/result`);if(generation!==this.generation)return;await this.finished(result)}
+   if(job.result_available&&this.loadedResult!==`${id}:${job.material_check?.status||''}`){const result=await this.api(`/api/cases/${caseId}/screen/jobs/${id}/result`);if(generation!==this.generation)return;await this.finished(result);this.loadedResult=`${id}:${job.material_check?.status||''}`}
    this.changed();if(this.active())this.schedule(generation);
   }catch(error){if(generation===this.generation){this.failed(String(error));this.schedule(generation)}}
  }
@@ -33,7 +33,7 @@ export class ScreenJobs {
   const labels:Record<string,string>={queued:'初筛排队中',running:'初筛进行中',cancelled:'初筛已取消',paused:'初筛已暂停',failed:'初筛未完成',completed:'初筛已完成'};
   const progress=Math.round(100*j.completed_batches/Math.max(1,j.total_batches));
   const resumable=['cancelled','paused','failed'].includes(j.status)&&!j.stale;
-  return `<div class="card mb-3" id="screen-job-status" role="status"><div class="card-body"><h3 class="card-title mb-3">任务记录</h3><div class="d-flex justify-content-between align-items-center"><strong>${labels[j.status]||'初筛任务'}</strong><span>${j.completed_batches} / ${j.total_batches||'待规划'} 批次</span></div>${j.status==='completed'?'<p class="mt-2 mb-0">全部批次已处理</p>':`<p class="mt-2 mb-0">${j.contract?.label||'处理状态待确认'}</p>`}<div class="progress mt-2" role="progressbar" aria-label="初筛进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-bar" style="width:${progress}%"></div></div><div class="mt-2 text-secondary">${j.stale?'材料或规则已变化，请重新初筛。':this.active()?'已完成批次会保存，可离开页面后继续查看。':resumable?'已完成批次已保存，可继续执行。':j.status==='failed'?'任务未完成，请重新初筛。':''}</div>${this.active()&&j.id?'<button class="btn btn-sm btn-outline-secondary mt-2" id="screen-job-cancel">取消初筛</button>':''}${resumable?'<button class="btn btn-sm btn-outline-primary mt-2" id="screen-job-resume">继续初筛</button>':''}</div></div>`;
+  return `<div class="card mb-3" id="screen-job-status" role="status"><div class="card-body"><h3 class="card-title mb-3">任务记录</h3><div class="d-flex justify-content-between align-items-center"><strong>${j.material_check?.pending?'初筛正在检查材料':j.material_check?.incomplete?'初筛部分检查未完成':labels[j.status]||'初筛任务'}</strong><span>${j.completed_batches} / ${j.total_batches||'待规划'} 批次</span></div>${j.status==='completed'?`<p class="mt-2 mb-0">${j.material_check?.pending?'正在完成材料检查，请稍候。':j.material_check?.incomplete?'已保留有效结果，请重新初筛以重试未完成部分。':'全部批次已处理'}</p>`:`<p class="mt-2 mb-0">${j.contract?.label||'处理状态待确认'}</p>`}<div class="progress mt-2" role="progressbar" aria-label="初筛进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><div class="progress-bar" style="width:${progress}%"></div></div><div class="mt-2 text-secondary">${j.stale?'材料或规则已变化，请重新初筛。':this.active()?'已完成批次会保存，可离开页面后继续查看。':resumable?'已完成批次已保存，可继续执行。':j.status==='failed'?'任务未完成，请重新初筛。':''}</div>${this.active()&&j.id?'<button class="btn btn-sm btn-outline-secondary mt-2" id="screen-job-cancel">取消初筛</button>':''}${resumable?'<button class="btn btn-sm btn-outline-primary mt-2" id="screen-job-resume">继续初筛</button>':''}</div></div>`;
  }
  bind(){
   const button=document.querySelector<HTMLButtonElement>('#run-screen');if(button){button.disabled=Boolean(this.active());button.textContent=this.active()?'初筛进行中…':this.job?'重新初筛':'规则初筛'}

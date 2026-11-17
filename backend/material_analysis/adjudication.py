@@ -2,7 +2,7 @@
 import json,re,hashlib
 from decimal import Decimal
 from backend.material_analysis.presentation import prose
-VERSION='risk-adjudication-v1'
+VERSION='risk-adjudication-v2'
 RULES={'R01':'本次投标编制或办理人员关联','R02':'本次拟派管理人员身份关联','R03':'本次投标主体信息错置','R04':'自主材料共同异常','R05':'自主报价呈异常规律','R06':'保证金付款来源关联','R07':'可比历史行为异常'}
 
 def norm(s):return re.sub(r'\s+','',str(s)).strip('。；;')
@@ -53,7 +53,7 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
     return result('risk','双方上传保证金记录记载相同完整付款账户和付款户名，均为本次保证金支出；不是相同收款账户。',pair,'R06',key(account,payer),criteria=['完整付款账户及户名一致','保证金性质','支出方向','项目标段一致'],normal=['已区分付款与收款'])
    for match in re.finditer(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)',x):
     expression=match.group();actual=Decimal(match[1])*Decimal(match[2])
-    if expression in y and actual!=Decimal(match[3]) and not any(norm(expression) in norm(t) for t in ttexts):
+    if match.groups() in {m.groups() for m in match.re.finditer(y)} and actual!=Decimal(match[3]) and not any(norm(expression) in norm(t) for t in ttexts):
      return result('risk',f"双方均记载“{expression}”，复算应为{actual}。"+('已比对上传模板，模板不含此错误。' if templates else '未提供共同模板；仅判断共同计算错误，未认定编制来源。'),pair+templates,'R04',norm(expression),criteria=['不同投标人','相同计算错误','Decimal已复算']+(['已提供模板未带入此错误'] if templates else []),normal=['已提供模板/共同要求已比对'] if templates else [])
    for label in ('本项目名称','项目名称','项目编号','规范编号','要求参数'):
     v=field(x,label)
@@ -122,6 +122,31 @@ def row_decision(cid,row):
  templates=[d['id'] for d in index.items(cid,row['revision'],'text') if d['role']=='tender_template']
  return evaluate(cid,refs,row.get('kind','semantic'),p,templates)
 
+def candidate_pairs(bids,extra_fields=()):
+ """Index exact prerequisites of judge(); unrelated table cells need no pair scan."""
+ from collections import defaultdict
+ from itertools import combinations
+ buckets=defaultdict(list);owners={}
+ for d in bids:
+  if not d.get('bidder'):continue
+  owners.setdefault(d['bidder'],d);text=d.get('text','')
+  for label in ('证件编号|身份编号','付款账户','本项目名称','项目名称','项目编号','规范编号','要求参数',*extra_fields):
+   value=field(text,label)
+   if value:buckets[(label,value)].append(d)
+  for m in re.finditer(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)',text):buckets[('calculation',m.groups())].append(d)
+ seen=set()
+ def valid(a,b):
+  signature=tuple(sorted((a['ref'],b['ref'])))
+  if a['bidder']==b['bidder'] or a['file_id']==b['file_id'] or signature in seen:return False
+  seen.add(signature);return True
+ for values in buckets.values():
+  for a,b in combinations(values,2):
+   if valid(a,b):yield a,b
+ for a in bids:
+  other=field(a.get('text',''),'本次编制单位|本次投标落款|本次投标人联系方式单位');b=owners.get(other)
+  if b and valid(a,b):yield a,b
+
+
 def scan(job,check):
  from backend.material_analysis import store,index
  from backend.db import db
@@ -130,8 +155,7 @@ def scan(job,check):
  for d in all_docs:
   if not d.get('lot') and scope and scope['mode']=='single':d['lot']=scope['lot_id'] or '__whole_project__'
  templates=[d for d in all_docs if d['role']=='tender_template'];bids=[d for d in all_docs if d['role']!='tender_template'];seen=set();n=0
- import itertools
- for a,b in itertools.combinations(bids,2):
+ for a,b in candidate_pairs(bids):
   check()
   if a['file_id']==b['file_id'] or not any(re.search(r'本次|保证金|[×*]|项目名称|项目编号|规范编号',d['text']) for d in (a,b)):continue
   decision=judge([a,b,*templates],scope=scope['mode'] if scope else 'unknown')

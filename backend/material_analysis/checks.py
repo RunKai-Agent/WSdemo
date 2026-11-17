@@ -34,15 +34,18 @@ def text_checks(job,check):
 
 def common_checks(job,check):
  items=index.items(job['case_id'],job['revision'],'text');template_items=[x for x in items if x['role']=='tender_template'];templates=[x['payload']['text'] for x in template_items];count=0
- import difflib
- for a,b in itertools.combinations(items,2):
+ from backend.material_analysis.adjudication import candidate_pairs
+ lookup={x['id']:x for x in items}
+ candidates=[{'ref':x['id'],'file_id':x['file_id'],'bidder':x['bidder_id'],'text':x['payload']['text']} for x in items if x['bidder_id']]
+ for left_item,right_item in candidate_pairs(candidates,('引用文件','参考编号','原项目名称','适用项目')):
+  a,b=lookup[left_item['ref']],lookup[right_item['ref']]
   check()
   if not comparable(a,b):continue
   left,right=a['payload']['text'],b['payload']['text'];special=[];template_refs=[]
   # Explicit calculations are reproducible. Merely unusual engineering values aren't called wrong.
   for match in re.finditer(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)',left):
    from decimal import Decimal
-   if match.group() in right and Decimal(match[1])*Decimal(match[2])!=Decimal(match[3]):special.append(match.group())
+   if match.groups() in {m.groups() for m in match.re.finditer(right)} and Decimal(match[1])*Decimal(match[2])!=Decimal(match[3]):special.append(match.group())
   for pattern in (r'(?:引用文件|规范编号|参考编号)[：:]\s*([^；;。\n]{3,60})',r'(?:原项目名称|适用项目)[：:]\s*([^；;。\n]{3,60})'):
    for match in re.finditer(pattern,left):
     if match.group() in right:special.append(match.group())
