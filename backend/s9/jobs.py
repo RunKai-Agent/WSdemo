@@ -230,7 +230,10 @@ def work(job,stop=None,max_batches=None):
       result=assemble_screen(row['case_id'],[json.loads(r[0]) for r in rows]);del rows;
       from backend.s9.payloads import closure
       with db() as objects_db:closure(objects_db,result)
-      guard(True);publish(job,token,number,result);return True
+      guard(True);publish(job,token,number,result)
+      from backend.material_analysis import jobs as materials
+      if materials.enabled():materials.create(row['case_id'])
+      return True
      else:
       result=execute_text(row['case_id'],row['material_revision'],batch);guard(True)
       with db() as c:

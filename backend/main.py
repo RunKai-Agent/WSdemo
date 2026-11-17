@@ -24,6 +24,8 @@ if os.getenv('BIAOZHENG_DEPLOYMENT')=='1' and os.getenv('BIAOZHENG_TESTING')=='1
 if os.environ.get("BIAOZHENG_TESTING") != "1":
     initialize()
     initialize_agent()
+    from backend.material_analysis.store import install as initialize_materials
+    initialize_materials()
     mark_recoverable()
     with db() as c:
         c.execute("UPDATE parse_jobs SET status='interrupted' WHERE status IN ('queued','running')")
@@ -35,9 +37,10 @@ async def lifespan(app):
     from backend.security import initialize as initialize_security
     initialize_security()
     from backend.demo.service import start_worker as start_demo,stop_worker as stop_demo
-    start_worker();start_demo()
+    from backend.material_analysis.jobs import start_worker as start_materials,stop_worker as stop_materials
+    start_worker();start_demo();start_materials()
     try:yield
-    finally:stop_demo();stop_worker()
+    finally:stop_materials();stop_demo();stop_worker()
 
 app = FastAPI(title='围串标识别',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 from backend.security import router as security_router,protect
@@ -59,6 +62,8 @@ app.include_router(s8_records_router)
 app.include_router(s8_platform_router)
 from backend.api.overview import router as overview_router
 app.include_router(overview_router)
+from backend.api.material_analysis import router as materials_router
+app.include_router(materials_router)
 from backend.api.demo import router as demo_router
 app.include_router(demo_router)
 

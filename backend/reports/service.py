@@ -10,7 +10,17 @@ from backend.tools.redaction import redact_identifiers
 FONT=Path(__file__).resolve().parents[2]/'third_party/fonts/NotoSansSC-Regular.ttf'
 REPORT_LOCK=threading.Lock()
 
+def report_stamp(case_id):
+ from backend.material_analysis.store import publication_stamp
+ with db() as c:
+  rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
+  screen=c.execute('SELECT id FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
+  review=c.execute('SELECT COALESCE(MAX(r.rowid),0) FROM finding_reviews r JOIN case_finding_versions v ON v.id=r.version_id WHERE v.case_id=?',(case_id,)).fetchone()[0]
+  extra,extra_review=publication_stamp(c,case_id)
+ return (rev[0] if rev else None,max(review,extra_review),extra,screen[0] if screen else None)
+
 def snapshot(case_id,synthetic):
+ initial_stamp=report_stamp(case_id)
  with db() as c:
   c.execute('BEGIN')
   case=c.execute('SELECT * FROM cases WHERE id=?',(case_id,)).fetchone();revision=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
@@ -45,6 +55,10 @@ def snapshot(case_id,synthetic):
   for h in result.get('assessment',{}).get('hypotheses',[]):ids.update(h.get('support',[])+h.get('counterevidence',[]))
   evidence={};file_hashes={}
   for eid in sorted(ids):
+   if eid.startswith('material:'):
+    from backend.material_analysis.store import read_source,text
+    source=read_source(case_id,eid);payload=source['payload'];evidence[eid]={'id':eid,'file_id':source['file_id'],'name':source['name'],'excerpt':text(case_id,eid),'source_location':payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox')}}
+    continue
    if eid.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
     from backend.tools.business_screen import read_business_source
     from backend.tools.file_metadata import read_metadata_source
@@ -61,7 +75,19 @@ def snapshot(case_id,synthetic):
   unresolved=[dict(x) for x in c.execute('''SELECT f.id,f.kind,MAX(v.material_revision) last_revision FROM case_findings f JOIN case_finding_versions v ON v.finding_id=f.id WHERE f.case_id=? GROUP BY f.id HAVING MAX(v.material_revision)<>?''',(case_id,rev))]
   max_review=c.execute('SELECT COALESCE(MAX(r.rowid),0) FROM finding_reviews r JOIN case_finding_versions v ON v.id=r.version_id WHERE v.case_id=?',(case_id,)).fetchone()[0]
   run=c.execute('SELECT id,status,material_revision FROM agent_runs WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(case_id,rev)).fetchone()
- return redact_snapshot({'case':dict(case),'material_revision':rev,'screen_id':screen['id'],'review_revision':max_review,'run':dict(run) if run else None,'synthetic':bool(synthetic),'created_at':datetime.now(timezone.utc).isoformat(),'files':files,'screen':result,'findings':findings,'historical_findings':historical,'unresolved':unresolved,'evidence':evidence})
+ from backend.material_analysis.jobs import enabled
+ extra=[];analysis_revision=0
+ if enabled():
+  from backend.material_analysis.store import current,read_source,text,manifest,digest
+  extra=current(case_id,digest(manifest(case_id)))
+  for item in extra:
+   for eid in item['evidence_ids']:
+    if eid.startswith('material:'):
+     source=read_source(case_id,eid);payload=source['payload'];evidence[eid]={'id':eid,'file_id':source['file_id'],'name':source['name'],'excerpt':text(case_id,eid),'source_location':payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox')}}
+  with db() as c:analysis_revision=c.execute('SELECT COALESCE(MAX(sequence),0) FROM material_publications WHERE case_id=?',(case_id,)).fetchone()[0]
+ if report_stamp(case_id)!=initial_stamp:raise ValueError('读取期间材料、核查或复核已变化，请重试')
+ max_review=initial_stamp[1]
+ return redact_snapshot({'material_analysis':extra,'analysis_revision':analysis_revision,'case':dict(case),'material_revision':rev,'screen_id':screen['id'],'review_revision':max_review,'run':dict(run) if run else None,'synthetic':bool(synthetic),'created_at':datetime.now(timezone.utc).isoformat(),'files':files,'screen':result,'findings':findings,'historical_findings':historical,'unresolved':unresolved,'evidence':evidence})
 
 def redact_snapshot(value):
  if isinstance(value,dict):return {key:redact_snapshot(item) for key,item in value.items()}
@@ -81,8 +107,11 @@ def _create(case_id,synthetic=False):
  with db() as c:
   c.execute('BEGIN IMMEDIATE')
   now=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
-  last=c.execute('SELECT COALESCE(MAX(r.rowid),0) FROM finding_reviews r JOIN case_finding_versions v ON v.id=r.version_id WHERE v.case_id=?',(case_id,)).fetchone()[0]
+  last=report_stamp(case_id)[1]
   latest=c.execute('SELECT id FROM screen_runs WHERE case_id=? AND material_revision=? ORDER BY rowid DESC LIMIT 1',(case_id,s['material_revision'])).fetchone()
   if not now or now['revision']!=s['material_revision'] or last!=s['review_revision'] or not latest or latest['id']!=s['screen_id']:raise ValueError('生成期间材料或复核已变化，请重试')
+  if c.execute("SELECT 1 FROM sqlite_master WHERE name='material_publications'").fetchone():
+   latest_analysis=c.execute('SELECT COALESCE(MAX(sequence),0) FROM material_publications WHERE case_id=?',(case_id,)).fetchone()[0]
+   if latest_analysis!=s['analysis_revision']:raise ValueError('生成期间核查结果已变化，请重试')
   c.execute('INSERT INTO report_snapshots(id,case_id,material_revision,review_revision,snapshot_hash,snapshot_json,html_blob,pdf_blob,created_at) VALUES(?,?,?,?,?,?,?,?,?)',(rid,case_id,s['material_revision'],s['review_revision'],hash_,raw,html_data,pdf_data,s['created_at']))
  return {'id':rid,'material_revision':s['material_revision'],'snapshot_hash':hash_,'created_at':s['created_at']}

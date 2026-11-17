@@ -4,6 +4,9 @@ from backend.db import db
 from backend.tools.redaction import redact_identifiers
 
 def source_text(case_id,eid):
+ if eid.startswith('material:'):
+  from backend.material_analysis.store import text
+  return text(case_id,eid)
  from backend.agent.graph import verify_id
  if not verify_id(case_id,eid,{}):raise ValueError('invalid_evidence_reference')
  with db() as c:r=c.execute('SELECT excerpt FROM evidence_records WHERE case_id=? AND id=?',(case_id,eid)).fetchone()

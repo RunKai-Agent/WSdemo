@@ -13,6 +13,7 @@ def build(run,tasks=None):
  scope_counts={'groups':len(groups),'complete_groups':sum(g.get('status')=='ok' for g in groups)}
  rule_only=bool(old.get('basis')=='rules_only')
  if rule_only:summary=old.get('rule_summary') or '规则初筛范围内未发现需进一步调查的线索。本次未开展模型深度核查。'
+ elif not tasks and old.get('discovery',{}).get('checked'):summary='本轮已完成受控补充检索，未形成需要继续核查的新线索。结论仅限已检查范围，不代表其他可能性均已排除。'
  elif not completed:summary='尚未形成有效核查结论。' if run['status']!='running' else '正在核查材料，完成后将在这里显示结论。'
  else:summary=f'本次共核查{total}项，已完成{completed}项；{counts["supported"]}项判断有原文依据，{counts["explained"]}项已有合理解释。'
  if completed<total:summary+=f'其余{total-completed}项尚未完成，不能据此判断整个项目无异常。'
@@ -26,7 +27,11 @@ def build(run,tasks=None):
  # Older conclusions may contain only claims. Preserve them as explicitly historical text.
  if not items:
   for claim in old.get('claims',[]):items.append({'ref':'','label':'已保存的历史结论','status':'superseded','subject':'历史核查记录','conclusion':claim.get('text',''),'sources':claim.get('evidence_ids',[]),'remaining':[]})
- return {'version':1,'label':('仍有事项待核实' if run['status']=='completed' and completed<total else LABELS.get(run['status'],'状态暂不可用')),'summary':summary,'basis':'rules_only' if rule_only else 'investigation','total':total,'completed':completed,'items':items,'missing':list(dict.fromkeys(q for h in tasks if h.get('status')=='needs_materials' for q in h.get('unresolved',[]))),'scope':{**scope_counts,'material_revision':run['material_revision'],'notice':'结论仅限已检查材料和事项，不构成串通或违法认定。未覆盖的范围请对照原规则初筛检查记录。'},'notice':ERRORS.get(run.get('error_code'),'本次核查未完成，已有材料和有效结果已保留。可重试未完成项。' if run['status'] in ('failed','partial') else ''),'can_continue':run.get('error_code')=='investigation_limit','continuation_key':hashlib.sha256((str(run.get('updated_at',''))+':'+str(run.get('model_calls',0))+':'+str(run.get('tool_calls',0))).encode()).hexdigest()[:24]}
+ from backend.material_analysis.presentation import prose
+ for item in items:
+  for field in ('subject','conclusion'):item[field]=prose(item[field])
+  item['remaining']=[prose(v) for v in item['remaining']]
+ return {'version':1,'label':('仍有事项待核实' if run['status']=='completed' and completed<total else LABELS.get(run['status'],'状态暂不可用')),'summary':summary,'basis':'rules_only' if rule_only else 'investigation','total':total,'completed':completed,'items':items,'missing':list(dict.fromkeys(prose(q) for h in tasks if h.get('status')=='needs_materials' for q in h.get('unresolved',[]))),'scope':{**scope_counts,'material_revision':run['material_revision'],'notice':'结论仅限已检查材料和事项，不构成串通或违法认定。未覆盖的范围请对照原规则初筛检查记录。'},'notice':ERRORS.get(run.get('error_code'),'本次核查未完成，已有材料和有效结果已保留。可重试未完成项。' if run['status'] in ('failed','partial') else ''),'can_continue':run.get('error_code')=='investigation_limit','continuation_key':hashlib.sha256((str(run.get('updated_at',''))+':'+str(run.get('model_calls',0))+':'+str(run.get('tool_calls',0))).encode()).hexdigest()[:24]}
 
 def save_partial(run_id,status,code):
  from backend.agent import store

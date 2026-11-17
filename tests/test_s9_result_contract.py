@@ -6,7 +6,7 @@ from backend.s9 import jobs
 from backend.s9.results import describe,summary,VERSION
 from backend.tools.text_catalog import MatchCatalog
 from tests.test_s9_exact import oracle
-from backend.reports.service import sections
+from backend.reports.reading import sections
 
 class ContractUnits(unittest.TestCase):
  def test_six_states_and_partial_unknown_count(self):
@@ -69,7 +69,7 @@ class ContractApi(unittest.TestCase):
    response=self.client.post(self.path(r)+f"/groups/{g['id']}/reviews",params={'reference':g['reference']},json={'decision':'needs_more','note':'独立内容复核'});self.assertEqual(response.status_code,201,response.text);versions.append(response.json()['version_id'])
   self.assertEqual(len(set(versions)),2)
   report=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(report.status_code,201,report.text);snap=self.client.get(f"/api/reports/{report.json()['id']}/snapshot").json();self.assertEqual(snap['screen']['contract_version'],VERSION)
-  html=self.client.get(f"/api/reports/{report.json()['id']}/html").text;self.assertIn('已完成，有候选',html);self.assertIn('a.txt',html);self.assertIn('b.txt',html)
+  html=self.client.get(f"/api/reports/{report.json()['id']}/html").text;self.assertIn('独立内容复核',html);self.assertIn('核对依据',html);self.assertNotIn('request_key',html)
   pdf=self.client.get(f"/api/reports/{report.json()['id']}/pdf").content;self.assertTrue(pdf.startswith(b'%PDF'))
  def test_reviews_and_history_not_overwritten(self):
   self.seed(2);r=self.result();f=next(v for v in self.client.get(f'/api/cases/{self.cid}/findings').json()['findings'] if v['kind']=='compare_documents');self.client.post(f"/api/finding-versions/{f['id']}/reviews",json={'decision':'confirmed','note':'保留原人工复核'})

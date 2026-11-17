@@ -75,12 +75,13 @@ chmod -R g+rX,o-rwx "$release"
 if [[ ! -f /var/lib/biaozheng/data/demo-auth.json ]]; then
  runuser -u biaozheng -- "$release/.venv/bin/python" -m scripts.configure_demo --data-dir /var/lib/biaozheng/data
 fi
+runuser -u biaozheng -- "$release/.venv/bin/python" -m scripts.prepare_analysis_models --directory /var/lib/biaozheng/data/analysis-models
 runuser -u biaozheng -- env BIAOZHENG_OCR_MODEL_DIR=/var/lib/biaozheng/data/ocr-models "$release/.venv/bin/python" -m scripts.demo_preflight --warm-ocr
 if [[ -f /var/lib/biaozheng/data/cases.db ]]; then
  python3 - <<'PY'
 import sqlite3
 c=sqlite3.connect('file:/var/lib/biaozheng/data/cases.db?mode=ro',uri=True)
-for table in ('agent_runs','s9_jobs','parse_jobs','user_demo_jobs'):
+for table in ('agent_runs','s9_jobs','parse_jobs','user_demo_jobs','material_analysis_jobs'):
  if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone() and c.execute(f"SELECT 1 FROM {table} WHERE status IN ('queued','running','importing','screening') LIMIT 1").fetchone():raise SystemExit('当前有运行任务，拒绝升级；等待结束后重试')
 PY
 fi

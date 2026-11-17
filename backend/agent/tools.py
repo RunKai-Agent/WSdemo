@@ -12,7 +12,7 @@ from backend.tools.entities import extract_links
 from backend.agent import store
 
 class Action(BaseModel):
- tool: Literal['read_quote_table','list_evidence','inspect_observations','inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents','screen_deposit_sources','request_materials','finish']
+ tool: Literal['read_quote_table','list_evidence','inspect_observations','inspect_evidence','compare_documents','check_template_overlap','analyze_quote_pattern','extract_and_link_entities','screen_history','screen_participation','inspect_company_mentions','compare_file_metadata','screen_bid_handlers','screen_management_members','inspect_mixed_documents','screen_deposit_sources','request_materials','finish','search_materials','inspect_material_relations','inspect_material_source']
  hypothesis_id:str=Field(default='',max_length=100)
  question:str=Field(default='',max_length=500)
  offset:int=Field(default=0,ge=0)
@@ -53,7 +53,16 @@ def execute(run_id,action:Action):
    with db() as c:c.execute('INSERT OR IGNORE INTO agent_tool_receipts(run_id,request_key,tool_name,result_json,args_json) VALUES(?,?,?,?,?)',(run_id,key,action.tool,json.dumps(result,ensure_ascii=False),json.dumps(args,ensure_ascii=False)))
    store.emit(run_id,'tool_result',{'tool':action.tool,'status':result.get('status'),'reused_snapshot':True});return result
  store.reserve_tool(run_id);started=time.monotonic();result={}
- if action.tool=='list_evidence':
+ if action.tool=='search_materials':
+  from backend.material_analysis.investigation import search
+  result=search(case_id,action.query,action.offset);result.update(status='ok',tool=action.tool)
+ elif action.tool=='inspect_material_relations':
+  from backend.material_analysis.index import fact_index,relations
+  result=fact_index(case_id,revision,action.query,action.offset);linked=relations(case_id,revision,action.query,action.offset);result['items']+=linked['items'];result['evidence_ids']=list(dict.fromkeys(result['evidence_ids']+linked['evidence_ids']));result['total']+=linked['total'];result['next_offset']=max((n for n in (result.get('next_offset'),linked.get('next_offset')) if n is not None),default=None);result.update(status='ok',tool=action.tool)
+ elif action.tool=='inspect_material_source' or action.tool=='inspect_evidence' and action.evidence_id.startswith('material:'):
+  from backend.material_analysis.store import read_source,text
+  value=read_source(case_id,action.evidence_id);result={'status':'ok','tool':action.tool,'evidence_ids':[action.evidence_id],'evidence':{'id':action.evidence_id,'excerpt':text(case_id,action.evidence_id),'source_kind':value['kind']}}
+ elif action.tool=='list_evidence':
   from backend.agent.shared_screen import current_screen
   shared=current_screen(case_id,revision)
   from backend.agent.shared_screen import valid_case_sources

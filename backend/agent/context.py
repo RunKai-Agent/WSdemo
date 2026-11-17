@@ -30,7 +30,7 @@ def request_context(state,phase='evidence'):
  for event in state.get('tool_history',[]):requested.update(event.get('evidence_ids',[]))
  ids=sorted(requested)
  # Corrections may be in newly uploaded supplements, outside the original task refs.
- if any(h.get('task_kind') in ('request','material_gap') for h in tasks):
+ if any(h.get('task_kind') in ('request','material_gap','material_analysis','discovery') for h in tasks):
   supplementary=[d['id'] for d in active_documents(state) if d['role']=='supplement']
   if supplementary:
    with db() as c:
@@ -89,6 +89,11 @@ def request_context(state,phase='evidence'):
   ctx['source_excerpts'][eid]=page;ctx['source_pages'][eid]={'offset':0,'next_offset':covered if covered<len(text) else None,'total_characters':len(text)};used+=needed
   with db() as c:r=c.execute('SELECT m.role,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,run['case_id'])).fetchone()
   if r:ctx['source_roles'][eid]=dict(r)
+  elif eid.startswith('material:'):
+   from backend.material_analysis.store import read_source
+   value=read_source(run['case_id'],eid)
+   with db() as c:owner=c.execute('SELECT role,bidder_id FROM document_metadata WHERE file_id=?',(value['file_id'],)).fetchone()
+   if owner:ctx['source_roles'][eid]={**dict(owner),'source_kind':value['kind']}
  # Every source remains addressable through list_evidence / inspect_evidence.
  ctx['source_index']={'total':len(ids),'included':len(ctx['source_excerpts']),'query_tool':'list_evidence','page_tool':'inspect_evidence'}
  ctx['allowed_evidence_ids']=list(ctx['source_excerpts'])

@@ -47,14 +47,29 @@ def case_findings(case_id:str,status:str='',subject:str=''):
 def versions(finding_id:str):
  with db() as c:
   rows=c.execute('SELECT * FROM case_finding_versions WHERE finding_id=? ORDER BY material_revision DESC',(finding_id,)).fetchall()
-  if not rows:raise HTTPException(404,'线索不存在')
+  if not rows:
+   from backend.material_analysis.store import version_item
+   if c.execute("SELECT 1 FROM sqlite_master WHERE name='material_publications'").fetchone():
+    publications=c.execute('SELECT * FROM material_publications WHERE stable_key=? ORDER BY sequence DESC',(finding_id,)).fetchall()
+    if publications:return {'versions':[version_item(r,c) for r in publications]}
+   raise HTTPException(404,'线索不存在')
   return {'versions':[version(r,c) for r in rows]}
 @router.post('/api/finding-versions/{version_id}/reviews',status_code=201)
 def review(version_id:str,body:Review):
  with db() as c:
   c.execute('BEGIN IMMEDIATE')
   row=c.execute('''SELECT v.*,r.revision FROM case_finding_versions v JOIN case_revisions r ON r.case_id=v.case_id WHERE v.id=?''',(version_id,)).fetchone()
-  if not row:raise HTTPException(404,'线索版本不存在')
+  if not row:
+   if c.execute("SELECT 1 FROM sqlite_master WHERE name='material_publications'").fetchone():
+    publication=c.execute('SELECT * FROM material_publications WHERE id=?',(version_id,)).fetchone()
+    if publication:
+     from backend.material_analysis.store import manifest,digest,verify
+     m=manifest(publication['case_id']);latest_pub=c.execute('SELECT id FROM material_publications WHERE stable_key=? AND case_id=? ORDER BY sequence DESC LIMIT 1',(publication['stable_key'],publication['case_id'])).fetchone()
+     if publication['revision']!=m['revision'] or publication['input_key']!=digest(m) or latest_pub[0]!=version_id:raise HTTPException(409,'材料或结果已变化，请复核当前版本')
+     from backend.agent.graph import verify_id
+     if not all(verify_id(publication['case_id'],e,{}) for e in json.loads(publication['evidence_json'])):raise HTTPException(409,'来源已失效，请核对原件')
+     rid=uuid.uuid4().hex;c.execute('INSERT INTO finding_reviews(id,version_id,decision,note) VALUES(?,?,?,?)',(rid,version_id,body.decision,body.note.strip()));return {'id':rid,'decision':body.decision}
+   raise HTTPException(404,'线索版本不存在')
   latest=c.execute('SELECT id FROM case_finding_versions WHERE finding_id=? ORDER BY material_revision DESC LIMIT 1',(row['finding_id'],)).fetchone()
   if row['material_revision']!=row['revision'] or latest['id']!=version_id:raise HTTPException(409,'材料或线索版本已变化，请重新初筛并复核')
   kind=c.execute('SELECT kind FROM case_findings WHERE id=?',(row['finding_id'],)).fetchone()

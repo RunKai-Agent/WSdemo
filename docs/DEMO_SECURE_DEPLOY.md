@@ -129,3 +129,10 @@ sudo -u biaozheng .venv/bin/python -m scripts.configure_demo --data-dir /var/lib
 
 
 2026-11-16：同锁文件的Python环境与前端依赖可跨代码发布复用，系统包满足时不运行apt更新；首次缓存建立和缓存损坏仍可能需要下载。详细目录、校验及回退行为见GITHUB_DEMO_DEPLOY.md末节。
+
+
+### 材料多维核查模型（2026-11-17）
+
+更新安装器会在切换程序前，以biaozheng用户将固定语义模型准备到 `/var/lib/biaozheng/data/analysis-models`。首次约24MB；完整文件逐哈希检查后跳过下载，普通代码升级不会重下。此模型不进入Git/运行压缩包，服务启动和打开页面不会临时联网。现有pip/npm缓存和锁文件判断保持不变。
+
+准备命令随运行包提供：`python -m scripts.prepare_analysis_models --directory <持久目录>`；隔离网络可用 `--from-directory <已校验模型目录>` 导入，文件逐项校验。模型缺失时界面说明文字语义未评估，其他检查独立完成，不能伪称无异常。新任务也纳入空闲升级保护。当前本机验证不代替Ubuntu真机性能验收。

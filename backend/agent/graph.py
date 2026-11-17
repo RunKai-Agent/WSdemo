@@ -15,7 +15,7 @@ from backend.agent.skills import load_skill
 from backend.agent.tools import Action,execute
 from backend.agent.model import call_json
 
-ENGINE_VERSION='agent-queue-v4'
+ENGINE_VERSION='agent-queue-v5'
 
 class InvestigationState(TypedDict,total=False):
  run_id:str
@@ -37,6 +37,7 @@ class InvestigationState(TypedDict,total=False):
  active_ids:list
  case_summary:list
  queue_complete:bool
+ material_discovery:dict
  agent_engine_version:str
  queue_waiting:bool
  resume_note:str
@@ -122,15 +123,23 @@ def load_screen(s):
  store.emit(s['run_id'],'screen',{'tools':len(summary),'candidate_count':sum(x['count'] for x in summary) if all(x['count'] is not None for x in summary) else None,'observed_candidate_count':sum(x['observed_candidate_count'] for x in summary),'investigation_count':len(hypotheses),'general_count':result['presentation'].get('general_count',0),'evidence_count':len(ids)})
  return {'agent_engine_version':ENGINE_VERSION,'hypotheses':hypotheses,'case_summary':summary,'summary':summary,'evidence_ids':sorted(ids),'support_ids':sorted(support & ids),'documents':docs,'tool_history':[],'steps':0,'counter_done':False,'counter_done_keys':[],'counter_evidence':[],'active_skills':active}
 
-def route_screen(s):
+def route_ready(s):
  return 'select' if not s.get('hypotheses') or os.getenv('OPENAI_API_KEY') else 'rule_only'
+
+def route_screen(s):
+ from backend.material_analysis.jobs import enabled
+ return 'explore' if enabled() else route_ready(s)
+
+def explore_materials(s):
+ from backend.material_analysis.investigation import prepare
+ return prepare(s)
 
 def rule_only(s):
  store.update(s['run_id'],status='failed',error_code='model_not_configured')
  store.emit(s['run_id'],'failed',{'reason':'模型未配置，调查未启动'})
  return {}
 
-PLAN_INSTRUCTION='根据案件摘要选择一个下一步动作。返回JSON对象：{"tool":"read_quote_table|list_evidence|inspect_observations|inspect_evidence|compare_documents|check_template_overlap|analyze_quote_pattern|extract_and_link_entities|screen_history|screen_participation|inspect_company_mentions|compare_file_metadata|screen_bid_handlers|screen_management_members|inspect_mixed_documents|screen_deposit_sources|request_materials|finish","offset":0,"evidence_id":"","file_a":"","file_b":"","reason":"简短理由","missing":"缺失材料"}。文件ID必须来自材料列表，证据ID必须来自摘要。优先调查尚未核验的线索；材料不足可请求补充；完成后选择finish。'
+PLAN_INSTRUCTION='根据案件摘要选择一个下一步动作。返回JSON对象：{"tool":"read_quote_table|list_evidence|inspect_observations|inspect_evidence|compare_documents|check_template_overlap|analyze_quote_pattern|extract_and_link_entities|screen_history|screen_participation|inspect_company_mentions|compare_file_metadata|screen_bid_handlers|screen_management_members|inspect_mixed_documents|screen_deposit_sources|search_materials|inspect_material_relations|inspect_material_source|request_materials|finish","offset":0,"evidence_id":"","file_a":"","file_b":"","reason":"简短理由","missing":"缺失材料"}。文件ID必须来自材料列表，证据ID必须来自摘要。优先调查尚未核验的线索；材料不足可请求补充；完成后选择finish。'
 
 def available(s):
  from backend.agent.context import active_documents
@@ -148,14 +157,20 @@ def available(s):
  if any(x.get('tool')=='compare_file_metadata' for x in s.get('summary',[])):allowed.append('compare_file_metadata')
  for tool in ('screen_bid_handlers','screen_management_members','inspect_mixed_documents','screen_deposit_sources'):
   if any(x.get('tool')==tool for x in s.get('summary',[])):allowed.append(tool)
+ from backend.material_analysis.jobs import enabled
+ if enabled():allowed.extend(['search_materials','inspect_material_relations','inspect_material_source'])
  return allowed,bid_pairs,quote_pairs
 
 def plan(s):
  from backend.agent.context import request_context,active_tasks
  r=store.check_run(s['run_id'])
+ if active_tasks(s) and all(h.get('task_kind')=='discovery' for h in active_tasks(s)):
+  context=request_context(s,phase='conclusion')
+  if all(e in context['source_excerpts'] and context['source_pages'][e]['next_offset'] is None for h in active_tasks(s) for e in h.get('evidence_ids',[])):
+   return {'action':Action(tool='finish',reason='已读取完整的当前假设出处，进入事实与独立复核').model_dump()}
  allowed,bid_pairs,quote_pairs=available(s)
  ctx=request_context(s,phase='planning');ctx.update(allowed_tools=allowed,bid_pairs=bid_pairs,quote_pairs=quote_pairs)
- instructions=PLAN_INSTRUCTION+' read_quote_table通过file_a按行读取已有报价表，返回完整列名、行数据、字段来源和人工口径标注；文件已经提供但只是还没读完时，必须读取，不能要求用户重复上传。确认确实缺字段才request_materials。price_basis_missing仅表示未明确单价还是合价，不是缺少含税、运费或安装费；不得扩张要求补充已经存在的字段。list_evidence支持query关键词和file_a筛选，offset用于翻页；inspect_evidence按next_offset读取长原文，不能将分页当成全文。uploaded_record_fact只核对上传记录明确字段及正常解释，不扩张成银行真实性或违法认定。'+' 每个实际核查动作同时给出 hypothesis_id 和 question，说明要验证哪项正常解释。只能使用allowed_tools；file_a和file_b必须构成相应pairs。业务记录初筛有候选时，应先使用screen_participation核验；它不需要上传投标文件。当screen_bid_handlers或screen_management_members已有候选时，优先执行对应工具核对，不需要增加投标文件；平台记录仅作为线索。已有可核查来源且对应工具已运行时，可以结束并在结论列明缺口；无历史数据本身不必等待。报价候选优先选择analyze_quote_pattern，文本候选优先选择check_template_overlap；不得重复检查同一证据。'
+ instructions=PLAN_INSTRUCTION+' 可使用search_materials按query查询全案片段；inspect_material_relations检索跨附件明示事实；inspect_material_source按evidence_id读取扩展来源。图像记录仅是工具几何对应记录，不是OCR文字或真实性鉴定。'+' read_quote_table通过file_a按行读取已有报价表，返回完整列名、行数据、字段来源和人工口径标注；文件已经提供但只是还没读完时，必须读取，不能要求用户重复上传。确认确实缺字段才request_materials。price_basis_missing仅表示未明确单价还是合价，不是缺少含税、运费或安装费；不得扩张要求补充已经存在的字段。list_evidence支持query关键词和file_a筛选，offset用于翻页；inspect_evidence按next_offset读取长原文，不能将分页当成全文。uploaded_record_fact只核对上传记录明确字段及正常解释，不扩张成银行真实性或违法认定。'+' 每个实际核查动作同时给出 hypothesis_id 和 question，说明要验证哪项正常解释。只能使用allowed_tools；file_a和file_b必须构成相应pairs。业务记录初筛有候选时，应先使用screen_participation核验；它不需要上传投标文件。当screen_bid_handlers或screen_management_members已有候选时，优先执行对应工具核对，不需要增加投标文件；平台记录仅作为线索。已有可核查来源且对应工具已运行时，可以结束并在结论列明缺口；无历史数据本身不必等待。报价候选优先选择analyze_quote_pattern，文本候选优先选择check_template_overlap；不得重复检查同一证据。'
  action=None
  for attempt in range(2):
   try:
@@ -177,10 +192,10 @@ def plan(s):
    candidate=candidate.model_copy(update={'file_a':pairs[0][0],'file_b':pairs[0][1]})
    store.emit(s['run_id'],'action_adjusted',{'tool':candidate.tool,'reason':'案件只有一组符合条件的材料，已按角色修正材料组合'})
   valid=candidate.tool in allowed
-  if candidate.tool=='inspect_evidence':valid=valid and candidate.evidence_id in set(s['evidence_ids'])|set(ctx.get('source_excerpts',{})) and not any(h.get('tool')=='inspect_evidence' and h.get('inputs',{}).get('evidence_id')==candidate.evidence_id and h.get('offset',0)==candidate.offset for h in s.get('tool_history',[]))
+  if candidate.tool=='inspect_evidence':valid=valid and candidate.evidence_id in set(s['evidence_ids'])|set(ctx.get('source_excerpts',{})) and not any(h.get('tool')=='inspect_evidence' and h.get('inputs',{}).get('evidence_id')==candidate.evidence_id and h.get('offset',0)==candidate.offset and h.get('query','')==candidate.query for h in s.get('tool_history',[]))
   if candidate.tool in ('compare_documents','check_template_overlap'):valid=valid and [candidate.file_a,candidate.file_b] in bid_pairs
   if candidate.tool=='analyze_quote_pattern':valid=valid and [candidate.file_a,candidate.file_b] in quote_pairs
-  if candidate.tool not in ('finish','request_materials') and any(h.get('tool')==candidate.tool and h.get('inputs')=={'file_a':candidate.file_a,'file_b':candidate.file_b,'evidence_id':candidate.evidence_id} and h.get('offset',0)==candidate.offset for h in s.get('tool_history',[])):valid=False
+  if candidate.tool not in ('finish','request_materials') and any(h.get('tool')==candidate.tool and h.get('inputs')=={'file_a':candidate.file_a,'file_b':candidate.file_b,'evidence_id':candidate.evidence_id} and h.get('offset',0)==candidate.offset and h.get('query','')==candidate.query for h in s.get('tool_history',[])):valid=False
   if valid:action=candidate;break
   store.emit(s['run_id'],'action_rejected',{'tool':candidate.tool,'reason':'工具、参数或重复查询不适用于当前案件'})
   ctx['correction']='上一次工具或参数不符合允许列表，请选择列表中的可用工具和合法文件组合。'
@@ -210,7 +225,7 @@ def route_plan(s):
 
 def tool_node(s):
  action=Action.model_validate(s['action']);result=execute(s['run_id'],action)
- history=list(s.get('tool_history',[]));history.append({'tool':action.tool,'offset':action.offset,'evidence_ids':result.get('evidence_ids',[])+([action.evidence_id] if action.evidence_id else []),'status':result.get('status'),'inputs':{'file_a':action.file_a,'file_b':action.file_b,'evidence_id':action.evidence_id}})
+ history=list(s.get('tool_history',[]));history.append({'tool':action.tool,'offset':action.offset,'query':action.query,'evidence_ids':result.get('evidence_ids',[])+([action.evidence_id] if action.evidence_id else []),'status':result.get('status'),'inputs':{'file_a':action.file_a,'file_b':action.file_b,'evidence_id':action.evidence_id}})
  # Full receipts remain in SQLite; graph state carries only bounded facts.
  short={'tool':action.tool,'status':result.get('status'),'warnings':result.get('warnings',[]),'candidates':result.get('findings_candidates',[]),'exclusions':result.get('exclusions',[]),'evidence':result.get('evidence',{}),'evidence_id':action.evidence_id,'evidence_ids':result.get('evidence_ids',[]),'observations':[{k:o.get(k) for k in ('id','tool','rule_id','status')}|{'evidence_ids':o.get('evidence_ids',[]),'evidence_total':len(o.get('evidence_ids',[])),'observation':{k:o.get('candidate',{}).get(k) for k in ('interpretation','pattern','subjects','scope')}} for o in result.get('observations',[])],'columns':result.get('columns',[]),'file_annotation':result.get('file_annotation'),'items':result.get('items',[]),'next_offset':result.get('next_offset'),'total':result.get('total')}
  hypotheses=[dict(h) for h in s.get('hypotheses',[])]
@@ -300,6 +315,9 @@ def counter_next(s):
  return {'action':action.model_dump()}
 
 def verify_id(case_id,eid,file_hashes=None):
+ if eid.startswith('material:'):
+  from backend.material_analysis.store import verify
+  return verify(case_id,eid)
  with db() as c:
   r=c.execute('SELECT e.*,f.sha,p.blocks_json,p.cells_json FROM evidence_records e JOIN files f ON f.id=e.file_id LEFT JOIN document_parses p ON p.file_id=f.id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
  if not r:
@@ -391,7 +409,7 @@ def final_node(s):
   task=next(h for h in tasks if h['id']==outcome['hypothesis_id'])
   facts={q['evidence_id'] for q in outcome.get('facts',[])}
   relevant=set(task.get('evidence_ids',[])) or set(s.get('support_ids',[]))
-  if task.get('task_kind') in ('request','material_gap','screen_review'):
+  if task.get('task_kind') in ('request','material_gap','screen_review','material_analysis','discovery'):
    relevant.update(ctx['source_excerpts'])
    relevant.update(eid for event in s.get('tool_history',[]) if event.get('status')=='ok' for eid in event.get('evidence_ids',[]))
   if not facts or not facts.intersection(relevant):raise ValueError('invalid_evidence_reference')
@@ -430,7 +448,9 @@ def select_task(s):
 def finish_queue(s):
  r=store.check_run(s['run_id']);tasks=s.get('hypotheses',[]);waiting=any(h['status']=='needs_materials' for h in tasks);failed=any(h['status'] in ('pending','incomplete') for h in tasks)
  status='failed' if failed else 'waiting_input' if waiting else 'completed'
- final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks else 'rules_only'}
+ final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks or s.get('material_discovery',{}).get('checked') else 'rules_only','discovery':s.get('material_discovery',{})}
+ from backend.material_analysis.investigation import publish_results
+ publish_results(r,tasks)
  from backend.agent.assessment_updates import publish
  publish(r,json.loads(r['screen_json']),tasks,status)
  if not tasks:
@@ -456,9 +476,9 @@ def partial_node(s):
 
 def build_graph(saver):
  g=StateGraph(InvestigationState)
- nodes={'screen':load_screen,'select':select_task,'plan':plan,'execute':tool_node,'wait':wait_node,'counter':counter_plan,'counter_execute':counter_execute,'counter_next':counter_next,'final':final_node,'partial':partial_node,'finish_queue':finish_queue,'case_wait':case_wait,'rule_only':rule_only}
+ nodes={'screen':load_screen,'explore':explore_materials,'select':select_task,'plan':plan,'execute':tool_node,'wait':wait_node,'counter':counter_plan,'counter_execute':counter_execute,'counter_next':counter_next,'final':final_node,'partial':partial_node,'finish_queue':finish_queue,'case_wait':case_wait,'rule_only':rule_only}
  for name,func in nodes.items():g.add_node(name,func)
- g.add_edge(START,'screen');g.add_conditional_edges('screen',route_screen,{'select':'select','rule_only':'rule_only'});g.add_edge('rule_only',END)
+ g.add_edge(START,'screen');g.add_conditional_edges('screen',route_screen,{'select':'select','rule_only':'rule_only','explore':'explore'});g.add_conditional_edges('explore',route_ready,{'select':'select','rule_only':'rule_only'});g.add_edge('rule_only',END)
  g.add_conditional_edges('select',lambda s:'finish_queue' if s.get('queue_complete') else 'plan',{'finish_queue':'finish_queue','plan':'plan'})
  g.add_conditional_edges('plan',route_plan,{'wait':'wait','counter':'counter','execute':'execute'});g.add_edge('wait','select')
  g.add_conditional_edges('execute',route_after_tool,{'plan':'plan','counter':'counter','partial':'partial'})

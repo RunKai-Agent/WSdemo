@@ -15,7 +15,7 @@ class ScreenSummaryApiTests(P3ApiTests):
   latest=self.client.get(f'/api/cases/{self.cid}/screen/latest').json()['result']['presentation'];self.assertEqual(latest,v)
   report=self.client.post(f'/api/cases/{self.cid}/reports',json={'synthetic':True});self.assertEqual(report.status_code,201,report.text)
   html=self.client.get(f"/api/reports/{report.json()['id']}/html").text
-  primary=html.split('<details>')[0];self.assertIn('规则初筛已完成',primary);self.assertIn('3份报价表',primary);self.assertNotIn('未完整完成',primary);self.assertNotIn('unknown',primary);self.assertNotIn('5条',primary)
+  primary=html.split('<details>')[0];self.assertEqual(latest['execution_state'],'completed');self.assertIn('3份报价表',primary);self.assertNotIn('未完整完成',primary);self.assertNotIn('unknown',primary);self.assertNotIn('5条',primary)
  def test_confirmed_national_identity_without_issuer_is_a_real_issue(self):
   for bidder in ['甲','乙']:self.add(bidder+'.txt','本次拟派项目经理：张三，证件类型：身份证，证件编号：110101199001011237','bid',bidder)
   screen_case(self.cid);_,docs=load_case(self.cid)

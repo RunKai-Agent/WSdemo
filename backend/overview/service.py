@@ -20,7 +20,10 @@ def stamp(case_id):
   review=c.execute('SELECT MAX(r.rowid) FROM finding_reviews r JOIN case_finding_versions v ON v.id=r.version_id WHERE v.case_id=?',(case_id,)).fetchone()[0]
   overlay=c.execute('SELECT MAX(id) FROM investigation_assessment_history WHERE case_id=?',(case_id,)).fetchone()[0]
   from backend.s9.jobs import rules_key
-  return (row[0],screen[0] if screen else '',review,overlay,rules_key())
+  from backend.material_analysis.store import publication_stamp
+  extra,extra_review=publication_stamp(c,case_id)
+  review=max(review or 0,extra_review)
+  return (row[0],screen[0] if screen else '',review,overlay,rules_key(),extra)
 
 def invalid_files(files):
  bad=[]
@@ -48,6 +51,11 @@ def read(case_id):
  for _ in range(2):
   before=stamp(case_id);latest=latest_screen(case_id);findings=case_findings(case_id)['findings']
   with db() as c:
+   from backend.material_analysis.jobs import enabled
+   if enabled() and c.execute("SELECT 1 FROM sqlite_master WHERE name='material_publications'").fetchone():
+    from backend.material_analysis.store import current,version_item
+    for publication in current(case_id):
+     row=c.execute('SELECT * FROM material_publications WHERE id=?',(publication['id'],)).fetchone();item=version_item(row,c);item['stale']=publication['stale'];findings.append(item)
    files=[dict(r) for r in c.execute('SELECT f.id,f.name,f.sha,m.role,m.bidder_id FROM files f LEFT JOIN document_metadata m ON m.file_id=f.id WHERE f.case_id=? ORDER BY f.id',(case_id,))]
    evidence_files={r['id']:r['file_id'] for r in c.execute('SELECT id,file_id FROM evidence_records WHERE case_id=?',(case_id,))}
    case=dict(c.execute('SELECT name,created FROM cases WHERE id=?',(case_id,)).fetchone())
@@ -96,6 +104,12 @@ def overview(case_id,offset=0,limit=5):
  data=read(case_id);result=data['result'];p=result.get('presentation') or {};filemap={f['id']:f for f in data['files']}
  state=(data['job'] or {}).get('status') or ('completed' if result else 'none')
  if state not in STATE:state='failed'
+ from backend.material_analysis.jobs import enabled
+ extra_count=0
+ if enabled():
+  from backend.api.material_analysis import view
+  extra_view=view(case_id);extra_count=extra_view['extended_count']
+ if stamp(case_id)!=data['stamp']:raise Changed('核查结果正在更新，请刷新后查看。')
  stale=bool(data['latest']['stale']);counts={k:int(p[k+'_count']) if result and p.get(k+'_count') is not None else None for k in ('issue','clue','gap','general')}
  reviews=Counter()
  for f in data['findings']:
@@ -128,7 +142,7 @@ def overview(case_id,offset=0,limit=5):
  origin_labels={'anonymized_source':'脱敏原文','synthetic':'合成情节','synthetic_supplement':'合成补充模板'}
  origins=Counter(origin_labels.get(data['origins'].get(f['id']),'用户补充材料') for f in data['files']) if data['is_demo'] else {}
  roles=Counter(ROLE.get(f.get('role'),'未确认用途') for f in data['files'])
- return {'project_name':data['case']['name'],'current_revision':data['stamp'][0],'result_revision':result.get('material_revision'),'updated_at':data['created_at'],'snapshot_ref':data['token'],'state':state,'state_label':STATE[state],'stale':stale,'source_issue':bool(data['invalid_files']),'is_demo':data['is_demo'],'demo_busy':data['demo_busy'],'summary_available':bool(p),'counts':{'materials':len(data['files']),'bidders':len({f['bidder_id'] for f in data['files'] if f.get('bidder_id') and f.get('role') in ('bid','quote')}),**counts},'origins':[{'label':k,'count':v} for k,v in origins.items()],'reviews':[{'label':k,'count':v} for k,v in reviews.items()],'roles':[{'label':k,'count':v} for k,v in roles.items()],'tasks':tasks[:10],'task_total':len(tasks),'quotes':{'items':quotes[offset:offset+limit],'offset':offset,'total':len(quotes),'has_more':offset+limit<len(quotes)},'texts':{'items':texts[offset:offset+limit],'offset':offset,'total':len(texts),'has_more':offset+limit<len(texts)},'notice':'总览展示现有检查记录，待核查线索不构成串通或违法认定。'}
+ return {'project_name':data['case']['name'],'current_revision':data['stamp'][0],'result_revision':result.get('material_revision'),'updated_at':data['created_at'],'snapshot_ref':data['token'],'state':state,'state_label':STATE[state],'stale':stale,'source_issue':bool(data['invalid_files']),'is_demo':data['is_demo'],'demo_busy':data['demo_busy'],'summary_available':bool(p),'additional_clues':extra_count,'unified_active_count':extra_view['active_count'] if enabled() else None,'counts':{'materials':len(data['files']),'bidders':len({f['bidder_id'] for f in data['files'] if f.get('bidder_id') and f.get('role') in ('bid','quote')}),**counts},'origins':[{'label':k,'count':v} for k,v in origins.items()],'reviews':[{'label':k,'count':v} for k,v in reviews.items()],'roles':[{'label':k,'count':v} for k,v in roles.items()],'tasks':tasks[:10],'task_total':len(tasks),'quotes':{'items':quotes[offset:offset+limit],'offset':offset,'total':len(quotes),'has_more':offset+limit<len(quotes)},'texts':{'items':texts[offset:offset+limit],'offset':offset,'total':len(texts),'has_more':offset+limit<len(texts)},'notice':'总览展示现有检查记录，待核查线索不构成串通或违法认定。'}
 
 def rows(case_id,ref,token,offset,limit):
  data=read(case_id)

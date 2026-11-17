@@ -31,6 +31,8 @@ database.DATA_DIR=data;database.DB_PATH=data/'cases.db';routes.ROOT=root;tools.R
 if not (root/'frontend/dist').exists():(root/'frontend/dist').symlink_to(Path(__file__).resolve().parent.parent/'frontend/dist')
 def forbid(*args,**kwargs):raise AssertionError('Acceptance must not call a model')
 graph.call_json=forbid
+import backend.agent.model as agent_model
+agent_model.call_json=forbid
 database.initialize();initialize_agent()
 p=data/'demo-auth.json';p.write_text(json.dumps({'username':'acceptance','password_hash':password_hash('acceptance-password-123'),'generation':'acceptance-only'}));p.chmod(0o600)
 from backend.demo import service as demo

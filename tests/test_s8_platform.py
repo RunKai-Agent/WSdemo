@@ -85,7 +85,7 @@ class PlatformTests(S8ApiTests):
   report=self.client.post(f'/api/cases/{self.case}/reports',json={'synthetic':True});self.assertEqual(report.status_code,201,report.text);rid=report.json()['id'];old=self.client.get('/api/reports/'+rid+'/pdf').content
   import io
   from pypdf import PdfReader
-  pdf_text=''.join(page.extract_text() for page in PdfReader(io.BytesIO(old)).pages);self.assertIn('办理人线索',pdf_text);self.assertIn('需要补充',pdf_text)
+  pdf_text=''.join(page.extract_text() for page in PdfReader(io.BytesIO(old)).pages);self.assertIn('办理账号一致',pdf_text);self.assertIn('需要补充',pdf_text)
   change={**self.base,'external_record_id':'replacement','supersedes_id':inserted[0]['id'],'account_id':'new-account','subject_id':'new-person'}
   self.assertEqual(self.client.post(self.purl,json={'records':[change]}).status_code,200);self.assertTrue(self.client.get(f'/api/cases/{self.case}/screen/latest').json()['stale'])
   self.assertEqual(self.client.get('/api/reports/'+rid+'/pdf').content,old);self.assertEqual(self.client.post(f'/api/cases/{self.case}/screen').status_code,200)

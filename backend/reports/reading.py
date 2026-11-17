@@ -59,7 +59,8 @@ def reader_text(s):
  def clean(text):
   text=str(text)
   if pattern:text=pattern.sub(lambda match:replacements[match[0]],text)
-  return redact_identifiers(text)
+  from backend.material_analysis.presentation import prose
+  return prose(text)
  return clean
 
 def location(e,names):
@@ -142,6 +143,12 @@ def sections(s):
  if not view and assessment:
   from backend.tools.screen_presentation import summarize
   view=summarize(screen,lambda eid:s['evidence'].get(eid))
+ # Deterministic exclusions remain readable without exposing engine thresholds.
+ for group in screen.get('results',[]):
+  if group.get('tool')=='analyze_quote_pattern' and group.get('exclusions'):
+   metrics=group.get('metrics',{});parties=(group.get('contract') or {}).get('parties',[])
+   names='、'.join(str(p.get('file_name') or p.get('bidder') or '报价材料') for p in parties)
+   yield ('p','对应材料：'+names+f"；匹配 {metrics.get('matched_count',0)} 条；有效 {metrics.get('valid_count',0)} 条；排除诊断明细 {metrics.get('excluded_entries',0)} 条。排除条目不作为异常判断依据。",[])
  # Findings carry the original candidate values and the review version, unlike
  # historical presentation summaries such as “记录存在关联”.
  merged=[]
@@ -187,7 +194,7 @@ def sections(s):
   if any(v['detail'].get('id')==issue['id'] for v in s['findings']):continue
   yield ('sub',issue['summary'],[])
   yield from sources(s,issue['evidence_ids'])
- hypotheses=assessment.get('hypotheses',[])
+ hypotheses=[h for h in assessment.get('hypotheses',[]) if h.get('task_kind') not in ('material_analysis','discovery')]
  if hypotheses:
   yield ('h','逐项调查结果',[])
   statuses={'supported':'事实得到支持','explained':'已有正常解释','needs_materials':'等待材料','incomplete':'调查未完成','pending':'待调查','superseded':'已由后续调查替代'}
@@ -212,6 +219,16 @@ def sections(s):
  if s.get('unresolved'):
   yield ('h','需重新核查的事项',[])
   for item in s['unresolved']:yield ('p',LABELS.get(item['kind'],'历史线索')+f"仍为材料版本 {item['last_revision']} 的记录，需按本报告材料核对。",[])
+ if s.get('material_analysis'):
+  yield ('h','多维核查与补充调查',[])
+  for item in s['material_analysis']:
+   p=item['payload'];decision=item['reviews'][-1]['decision'] if item.get('reviews') else ''
+   state=DECISIONS.get(decision,{'clue':'待核查','supported':'有依据的判断','explained':'已有合理解释','incomplete':'未完成','needs_materials':'待补材料'}.get(item['state'],'待核查'))
+   yield ('p',p.get('title','材料核查')+'：'+state+'。'+p.get('reason',''),[])
+   for gap in p.get('remaining',[]):yield ('p','需补充或核实：'+str(gap),[])
+   for limitation in p.get('limitations',[]):yield ('p',str(limitation),[])
+   for review in item.get('reviews',[]):yield ('p',DECISIONS.get(review['decision'],'人工复核')+'：'+review['note'],[])
+   yield from sources(s,item['evidence_ids'])
  if s.get('historical_findings'):
   yield ('h','既往人工复核',[])
   for finding in s['historical_findings']:

@@ -52,6 +52,12 @@ def latest_screen(case_id:str):
 @router.get('/api/cases/{case_id}/evidence/{evidence_id}')
 def get_evidence(case_id:str,evidence_id:str):
  import json
+ if evidence_id.startswith('material:'):
+  from backend.material_analysis.store import read_source,text
+  try:value=read_source(case_id,evidence_id)
+  except (LookupError,ValueError,OSError):raise HTTPException(409,'来源已失效，请核对原件')
+  payload=value['payload'];loc=payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox'),'quality_flags':payload.get('quality',[])}
+  return {'id':evidence_id,'file_id':value['file_id'],'name':value['name'],'source_location':loc,'excerpt':text(case_id,evidence_id),'material_kind':value['kind'],'parent_sources':payload.get('parents',[]),'region_url':('/api/cases/'+case_id+'/material-regions/'+evidence_id.split(':',1)[1]) if value['kind']=='region' else None}
  if evidence_id.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
   from backend.tools.business_screen import read_business_source
   from backend.tools.file_metadata import read_metadata_source

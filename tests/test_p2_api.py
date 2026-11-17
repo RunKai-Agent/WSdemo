@@ -12,6 +12,7 @@ from backend.main import app
 
 class P2ApiTests(unittest.TestCase):
  def setUp(self):
+  extension=patch.dict(os.environ,{'BIAOZHENG_MATERIAL_ANALYSIS':'0'});extension.start();self.addCleanup(extension.stop)
   self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);(self.root/'data').mkdir()
   self.patches=[patch.object(database,'DB_PATH',self.root/'db.sqlite'),patch.object(database,'DATA_DIR',self.root/'data'),patch('backend.api.routes.ROOT',self.root)]
   for p in self.patches:p.start()
