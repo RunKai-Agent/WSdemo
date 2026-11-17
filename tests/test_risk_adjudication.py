@@ -161,3 +161,16 @@ class RiskTests(P3ApiTests):
   with db() as c:
    self.assertEqual(c.execute('SELECT status FROM agent_task_queue WHERE run_id=? AND task_id=?',(rid,'old-review')).fetchone()[0],'superseded')
    event=json.loads(c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='engine_updated'",(rid,)).fetchone()[0]);self.assertEqual(event['previous_screen']['agent_engine_version'],'agent-queue-v3')
+
+ def test_cancelled_legacy_budget_stop_still_requires_confirmed_extension(self):
+  rid=runs.create(self.cid);runs.update(rid,status='recoverable',error_code='execution_failed');runs.emit(rid,'recoverable',{'reason':'execution_failed','error_type':'BudgetStop'})
+  with db() as c:c.execute('UPDATE agent_runs SET input_tokens=85478,output_tokens=1064,model_calls=6 WHERE id=?',(rid,))
+  self.assertEqual(self.client.post('/api/runs/'+rid+'/cancel').status_code,200)
+  value=self.client.get('/api/runs/'+rid).json()['business'];self.assertTrue(value['can_continue']);self.assertIn('额度',value['notice'])
+  with patch('backend.api.agent.submit') as submit:
+   self.assertEqual(self.client.post('/api/runs/'+rid+'/resume',json={}).status_code,409)
+   response=self.client.post('/api/runs/'+rid+'/resume',json={'continue_budget':True,'continuation_key':value['continuation_key']});self.assertEqual(response.status_code,202,response.text);submit.assert_called_once()
+  self.assertEqual(runs.run_row(rid)['cancel_requested'],0)
+  with db() as c:
+   self.assertEqual(c.execute('SELECT COUNT(*) FROM agent_budget_batches WHERE run_id=?',(rid,)).fetchone()[0],2)
+   self.assertEqual(c.execute('SELECT SUM(charged) FROM agent_budget_reservations WHERE run_id=?',(rid,)).fetchone()[0],86542)

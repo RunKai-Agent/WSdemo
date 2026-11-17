@@ -11,7 +11,7 @@ def effective_error(run):
  # Older workers lost planning_limit when mapping BudgetStop. Preserve the
  # stored event, but expose the correct continuation contract to the user.
  code=run.get('error_code')
- if code=='execution_failed' and run.get('status')=='recoverable':
+ if code=='execution_failed' and run.get('status') in ('recoverable','cancelled'):
   from backend.db import db
   with db() as c:event=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='recoverable' ORDER BY seq DESC LIMIT 1",(run['id'],)).fetchone()
   if event and json.loads(event[0]).get('error_type')=='BudgetStop':return 'investigation_limit'
