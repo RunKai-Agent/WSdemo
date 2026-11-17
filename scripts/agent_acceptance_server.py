@@ -31,6 +31,8 @@ database.DATA_DIR=data;database.DB_PATH=data/'cases.db';routes.ROOT=root;tools.R
 if not (root/'frontend/dist').exists():(root/'frontend/dist').symlink_to(Path(__file__).resolve().parent.parent/'frontend/dist')
 def forbid(*args,**kwargs):raise AssertionError('Acceptance must not call a model')
 graph.call_json=forbid
+import backend.agent.model as agent_model
+agent_model.call_json=forbid
 database.initialize();initialize_agent()
 p=data/'demo-auth.json';p.write_text(json.dumps({'username':'acceptance','password_hash':password_hash('acceptance-password-123'),'generation':'acceptance-only'}));p.chmod(0o600)
 from backend.demo import service as demo
@@ -50,9 +52,13 @@ async def fixture(request:Request):
  rid=store.create(cid)
  tasks=[{'id':'acceptance-fact','status':'supported','scope':'uploaded_record_fact','statement':'核对合成材料中的计划工期','stop_reason':'合成原文明示计划工期为90日历天，仅核实该字段。','support':refs,'counterevidence':refs,'unresolved':[]},{'id':'acceptance-gap','status':'needs_materials','statement':'核对付款方','stop_reason':'现有合成记录未列出付款方字段。','support':[],'counterevidence':[],'unresolved':['补充注明付款方的对应材料']}]
  if mode=='empty':tasks=[]
- status={'completed':'completed','partial':'cancelled','limit':'recoverable','running':'running','failed':'failed','empty':'failed'}[mode]
+ status={'completed':'completed','partial':'cancelled','limit':'recoverable','legacy_limit':'recoverable','running':'running','failed':'failed','empty':'failed'}[mode]
  store.save_tasks(rid,tasks)
  store.update(rid,status=status,error_code='investigation_limit' if mode=='limit' else None,final_json=json.dumps({'hypotheses':tasks,'claims':[],'missing':['补充注明付款方的对应材料']}))
+ if mode=='legacy_limit':
+  store.update(rid,status='recoverable',error_code='execution_failed',screen_json=json.dumps({'agent_engine_version':'agent-queue-v3'}))
+  with database.db() as c:c.execute('UPDATE agent_runs SET model_calls=6,input_tokens=85478,output_tokens=1064 WHERE id=?',(rid,))
+  store.emit(rid,'recoverable',{'reason':'execution_failed','error_type':'BudgetStop'})
  if mode=='limit':
   from backend.agent import budget
   for _ in range(20):budget.settle(budget.reserve(rid,10),{'input_tokens':10,'output_tokens':1})

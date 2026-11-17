@@ -29,6 +29,7 @@ def _worker(run_id,resume,recover):
   from backend.agent.budget import BudgetStop
   known={'model_quota_exhausted','context_budget','invalid_evidence_reference','invalid_model_output','invalid_final','untrusted_evidence_id','invalid_action','missing_hypothesis_outcome','model_output_truncated','unsupported_claim_content','screen_not_ready','context_limit','investigation_limit'}
   code=str(e) if str(e) in known else {'AuthenticationError':'model_authentication_failed','RateLimitError':'model_rate_limited','APITimeoutError':'model_timeout','APIConnectionError':'model_connection_failed','BadRequestError':'model_request_rejected','JSONDecodeError':'invalid_model_output'}.get(type(e).__name__,'execution_failed')
+  if isinstance(e,BudgetStop) and str(e)=='planning_limit':code='investigation_limit'
   status='recoverable' if isinstance(e,BudgetStop) else 'failed'
   save_partial(run_id,status,code)
   store.update(run_id,status=status,error_code=code)

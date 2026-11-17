@@ -1,12 +1,25 @@
 """Versioned business projection; never forwards graph state or raw receipts."""
 import json,hashlib
-LABELS={'queued':'等待核查','running':'正在核查','completed':'核查完成','waiting_input':'需要补充材料','recoverable':'核查已暂停','failed':'本次核查未完成','cancelled':'本次核查已取消','partial':'仅完成部分核查'}
-ERRORS={'investigation_limit':'本轮核查达到执行限额，已保存结果。可继续未完成核查。','context_limit':'当前材料片段过长，本项尚未完成。请缩小指定核查范围后重试。','screen_not_ready':'规则初筛尚未完成，请到调查工作台继续初筛后重试。','model_not_configured':'调查服务尚未配置，请联系管理员。','materials_changed':'材料已变化，以下结果属于上次材料版本。','rules_changed':'检查规则已更新，请依据当前材料重新核查。','service_restarted':'服务重启，已保留核查进度，可继续未完成项。'}
+LABELS={'queued':'等待深度调查','running':'正在深度调查','completed':'深度调查完成','waiting_input':'需要补充材料','recoverable':'深度调查已暂停','failed':'本次深度调查未完成','cancelled':'本次深度调查已取消','partial':'仅完成部分深度调查'}
+ERRORS={'investigation_limit':'本轮深度调查已达到执行限额，已保存进度。继续时将开启新一轮额度，仅处理未完成事项。','context_limit':'当前材料片段过长，本项尚未完成。请缩小指定核查范围后重试。','screen_not_ready':'规则初筛尚未完成，请到调查工作台继续初筛后重试。','model_not_configured':'调查服务尚未配置，请联系管理员。','materials_changed':'材料已变化，以下结果属于上次材料版本。','rules_changed':'检查规则已更新，请依据当前材料重新核查。','service_restarted':'服务重启，已保留核查进度，可继续未完成项。'}
 TASK_LABELS={'supported':'疑点得到支持','explained':'已有合理解释','needs_materials':'需要补充材料','incomplete':'尚未完成','pending':'尚未完成','superseded':'历史结果','closed':'未形成风险线索'}
+
+def continuation_key(run):
+ return hashlib.sha256((str(run.get('updated_at',''))+':'+str(run.get('model_calls',0))+':'+str(run.get('tool_calls',0))).encode()).hexdigest()[:24]
+
+def effective_error(run):
+ # Older workers lost planning_limit when mapping BudgetStop. Preserve the
+ # stored event, but expose the correct continuation contract to the user.
+ code=run.get('error_code')
+ if code=='execution_failed' and run.get('status')=='recoverable':
+  from backend.db import db
+  with db() as c:event=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='recoverable' ORDER BY seq DESC LIMIT 1",(run['id'],)).fetchone()
+  if event and json.loads(event[0]).get('error_type')=='BudgetStop':return 'investigation_limit'
+ return code
 
 def build(run,tasks=None):
  old=json.loads(run.get('final_json') or '{}')
- tasks=tasks if tasks is not None else old.get('hypotheses',[])
+ tasks=[h for h in (tasks if tasks is not None else old.get('hypotheses',[])) if h.get('status')!='superseded'];error_code=effective_error(run)
  counts={s:sum(h.get('status')==s for h in tasks) for s in TASK_LABELS}
  completed=counts['supported']+counts['explained'];total=len(tasks)
  screen=json.loads(run.get('screen_json') or '{}');groups=screen.get('results',[])
@@ -14,7 +27,7 @@ def build(run,tasks=None):
  rule_only=bool(old.get('basis')=='rules_only')
  if rule_only:summary=old.get('rule_summary') or '规则初筛范围内未发现需进一步调查的线索。本次未开展模型深度核查。'
  elif not tasks and old.get('discovery',{}).get('checked'):summary='本轮已完成受控补充检索，未形成需要继续核查的新线索。结论仅限已检查范围，不代表其他可能性均已排除。'
- elif not completed:summary='尚未形成有效核查结论。' if run['status']!='running' else '正在核查材料，完成后将在这里显示结论。'
+ elif not completed:summary='尚未形成有效核查结论。' if run['status']!='running' else '正在深度调查材料，完成后将在这里显示结论。'
  else:summary=f'本次共核查{total}项，已完成{completed}项；{counts["supported"]}项判断有原文依据，{counts["explained"]}项已有合理解释。'
  if completed<total:summary+=f'其余{total-completed}项尚未完成，不能据此判断整个项目无异常。'
  items=[]
@@ -46,7 +59,7 @@ def build(run,tasks=None):
    completed=sum(h.get('status') in ('supported','explained','closed') for h in tasks)
   else:
    summary='这是旧判断规则保存的核查记录；当前风险结论请查看风险线索区。';items=[]
- return {'version':1,'label':('仍有事项待核实' if run['status']=='completed' and completed<total else LABELS.get(run['status'],'状态暂不可用')),'summary':summary,'basis':'rules_only' if rule_only else 'investigation','total':total,'completed':completed,'items':items,'missing':list(dict.fromkeys(prose(q) for h in tasks if h.get('status')=='needs_materials' for q in h.get('unresolved',[]))),'scope':{**scope_counts,'material_revision':run['material_revision'],'notice':'结论仅限已检查材料和事项，不构成串通或违法认定。未覆盖的范围请对照原规则初筛检查记录。'},'notice':ERRORS.get(run.get('error_code'),'本次核查未完成，已有材料和有效结果已保留。可重试未完成项。' if run['status'] in ('failed','partial') else ''),'can_continue':run.get('error_code')=='investigation_limit','continuation_key':hashlib.sha256((str(run.get('updated_at',''))+':'+str(run.get('model_calls',0))+':'+str(run.get('tool_calls',0))).encode()).hexdigest()[:24]}
+ return {'version':1,'label':('仍有事项待核实' if run['status']=='completed' and completed<total else LABELS.get(run['status'],'状态暂不可用')),'summary':summary,'basis':'rules_only' if rule_only else 'investigation','total':total,'completed':completed,'items':items,'missing':list(dict.fromkeys(prose(q) for h in tasks if h.get('status')=='needs_materials' for q in h.get('unresolved',[]))),'scope':{**scope_counts,'material_revision':run['material_revision'],'notice':'结论仅限已检查材料和事项，不构成串通或违法认定。未覆盖的范围请对照原规则初筛检查记录。'},'notice':ERRORS.get(error_code,'本次深度调查未完成，已有材料和有效结果已保留。可重试未完成项。' if run['status'] in ('failed','partial') else ''),'can_continue':error_code=='investigation_limit','continuation_key':continuation_key(run)}
 
 def save_partial(run_id,status,code):
  from backend.agent import store

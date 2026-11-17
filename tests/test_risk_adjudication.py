@@ -121,3 +121,43 @@ class RiskTests(P3ApiTests):
   checkpoint=Mock()
   with patch.object(index,'items',return_value=items):self.assertEqual(checks.common_checks({'case_id':self.cid,'revision':1},checkpoint)['special_pairs'],0)
   self.assertEqual(checkpoint.call_count,0)
+
+ def test_legacy_budget_pause_has_reason_and_confirmed_continuation(self):
+  from backend.jobs.agent import _worker
+  from backend.agent import budget
+  rid=runs.create(self.cid)
+  with db() as c:c.execute('UPDATE agent_runs SET input_tokens=85478,output_tokens=1064,model_calls=6 WHERE id=?',(rid,))
+  from backend.agent.model import call_json
+  from types import SimpleNamespace
+  with patch('backend.agent.model.ChatOpenAI') as provider,patch('backend.jobs.agent.run_graph',side_effect=lambda *a,**k:call_json(rid,'test',{'phase':'planning'})):
+   _worker(rid,None,True);provider.return_value.invoke.assert_not_called()
+  self.assertEqual(runs.run_row(rid)['error_code'],'investigation_limit')
+  # Earlier workers stored the same pause under a generic error. Don't rewrite history.
+  runs.update(rid,status='recoverable',error_code='execution_failed');runs.emit(rid,'recoverable',{'reason':'execution_failed','error_type':'BudgetStop'})
+  value=self.client.get('/api/runs/'+rid).json()['business'];self.assertTrue(value['can_continue']);self.assertIn('额度',value['notice']);self.assertEqual(value['label'],'深度调查已暂停')
+  with patch('backend.api.agent.submit'):
+   self.assertEqual(self.client.post('/api/runs/'+rid+'/resume',json={}).status_code,409)
+   response=self.client.post('/api/runs/'+rid+'/resume',json={'continue_budget':True,'continuation_key':value['continuation_key']});self.assertEqual(response.status_code,202,response.text)
+  with db() as c:
+   self.assertEqual(c.execute('SELECT COUNT(*) FROM agent_budget_batches WHERE run_id=?',(rid,)).fetchone()[0],2)
+   self.assertEqual(c.execute('SELECT SUM(charged) FROM agent_budget_reservations WHERE run_id=?',(rid,)).fetchone()[0],86542)
+  self.assertEqual(runs.run_row(rid)['input_tokens'],85478)
+  with patch('backend.agent.model.ChatOpenAI') as provider:
+   provider.return_value.invoke.return_value=SimpleNamespace(content='{}',usage_metadata={'input_tokens':50,'output_tokens':10},response_metadata={'finish_reason':'stop'})
+   self.assertEqual(call_json(rid,'test',{'phase':'planning'}),{});provider.return_value.invoke.assert_called_once()
+  self.assertEqual(runs.run_row(rid)['model_calls'],7)
+ def test_old_engine_resume_rebuilds_current_tasks_and_preserves_history(self):
+  from backend.agent.hypotheses import Hypothesis
+  from langgraph.checkpoint.sqlite import SqliteSaver
+  self.add('甲.txt','项目名称：道路工程投标文件','bid','甲');self.add('乙.txt','项目名称：道路工程投标文件','bid','乙');rid=runs.create(self.cid)
+  state=graph.load_screen({'run_id':rid});old=Hypothesis(id='old-review',observation_id='old-review',case_id=self.cid,statement='旧的一般重复核对',task_kind='screen_review',normal_explanations=['普通共同内容'],unresolved=['旧任务未完成'],material_revision=runs.run_row(rid)['material_revision'],rule_version='legacy').model_dump();state.update(run_id=rid,agent_engine_version='agent-queue-v3',hypotheses=[old]);screen=json.loads(runs.run_row(rid)['screen_json']);screen['agent_engine_version']='agent-queue-v3';runs.update(rid,screen_json=json.dumps(screen));runs.save_tasks(rid,[old])
+  with SqliteSaver.from_conn_string(str(graph.DATA_DIR/'agent-checkpoints.sqlite')) as saver:
+   compiled=graph.build_graph(saver);compiled.update_state({'configurable':{'thread_id':runs.run_row(rid)['thread_id']}},state,as_node='screen')
+  def model(rid,instruction,ctx):
+   return {'query':'','question':'普通项目信息'} if '下一步要检索' in instruction else {'hypotheses':[]}
+  with patch.object(graph,'call_json',side_effect=model),patch('backend.agent.model.call_json',side_effect=model):graph.run_graph(rid,recover=True)
+  self.assertEqual(json.loads(runs.run_row(rid)['screen_json'])['agent_engine_version'],graph.ENGINE_VERSION)
+  public=self.client.get('/api/runs/'+rid).json();self.assertFalse(public['stale']);self.assertEqual(public['progress']['total'],0);self.assertNotIn('旧判断规则',public['business']['summary'])
+  with db() as c:
+   self.assertEqual(c.execute('SELECT status FROM agent_task_queue WHERE run_id=? AND task_id=?',(rid,'old-review')).fetchone()[0],'superseded')
+   event=json.loads(c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='engine_updated'",(rid,)).fetchone()[0]);self.assertEqual(event['previous_screen']['agent_engine_version'],'agent-queue-v3')

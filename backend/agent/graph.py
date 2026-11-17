@@ -512,7 +512,15 @@ def run_graph(run_id,resume=None,recover=False):
   graph=build_graph(saver);config={'configurable':{'thread_id':row['thread_id']},'recursion_limit':512}
   if recover:
    snapshot=graph.get_state(config)
-   if snapshot.values and (not snapshot.next or snapshot.values.get('agent_engine_version')!=ENGINE_VERSION):
+   if snapshot.values and snapshot.values.get('agent_engine_version')!=ENGINE_VERSION:
+    # Rebuild against current screening instead of replaying incompatible old
+    # queue/context. The existing usage/budget stays on this same run.
+    store.emit(run_id,'engine_updated',{'previous_engine':snapshot.values.get('agent_engine_version'),'previous_screen':json.loads(row.get('screen_json') or '{}'),'previous_final':json.loads(row.get('final_json') or '{}')})
+    refreshed=load_screen({'run_id':run_id});ids={h['id'] for h in refreshed['hypotheses']}
+    historical=[{**h,'status':'superseded','stop_reason':'已按当前材料和规则重新整理，原调查记录保留。'} for h in snapshot.values.get('hypotheses',[]) if h['id'] not in ids]
+    store.save_tasks(run_id,historical)
+    graph.update_state(config,{'run_id':run_id,**refreshed,'active_ids':[],'queue_complete':False,'queue_waiting':False},as_node='screen');snapshot=graph.get_state(config)
+   if snapshot.values and not snapshot.next:
     tasks=[{**h,'status':'pending'} if h['status'] in ('pending','incomplete','needs_materials') else h for h in snapshot.values.get('hypotheses',[])]
     graph.update_state(config,{'hypotheses':tasks,'queue_complete':False,'queue_waiting':False,'agent_engine_version':ENGINE_VERSION},as_node='screen')
     snapshot=graph.get_state(config)

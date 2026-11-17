@@ -18,13 +18,16 @@ def public(run):
  from backend.s9.jobs import rules_key
  bound=json.loads(run.get('screen_json') or '{}').get('input_rules_key')
  with db() as c:current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(run['case_id'],)).fetchone()
- stale=not current or current[0]!=run['material_revision'] or bool(bound and bound!=rules_key())
+ from backend.agent.graph import ENGINE_VERSION
+ engine=json.loads(run.get('screen_json') or '{}').get('agent_engine_version')
+ stale=bool(engine and engine!=ENGINE_VERSION) or not current or current[0]!=run['material_revision'] or bool(bound and bound!=rules_key())
  with db() as c:tasks=[json.loads(r[0]) for r in c.execute('SELECT payload_json FROM agent_task_queue WHERE run_id=? ORDER BY ordinal',(run['id'],))]
- progress={'total':len(tasks),'completed':sum(t['status'] in ('supported','explained','closed') for t in tasks),'waiting':sum(t['status']=='needs_materials' for t in tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in tasks]}
+ active_tasks=[t for t in tasks if t.get('status')!='superseded']
+ progress={'total':len(active_tasks),'completed':sum(t['status'] in ('supported','explained','closed') for t in active_tasks),'waiting':sum(t['status']=='needs_materials' for t in active_tasks),'tasks':[{'id':t['id'],'statement':t['statement'],'status':t['status'],'reason':t.get('stop_reason','')} for t in active_tasks]}
  label='调查未启动' if run['status'] in ('failed','partial') and not run['model_calls'] and not run['tool_calls'] else '调查执行失败' if run['status']=='failed' else None
  from backend.agent.user_result import build
  business=build(run,tasks if tasks else None)
- if stale:business['notice']='材料或规则已变化，以下为上次核查结果，不能作为当前材料的结论。'
+ if stale:business['notice']=(business.get('notice','')+' 材料或规则已更新，上次深度调查记录保留；继续时按当前材料和规则整理。').strip()
  from backend.security import enabled
  legacy={k:run[k] for k in ('model_calls','tool_calls','input_tokens','output_tokens','error_code')} if not enabled() else {}
  result={k:run[k] for k in ('id','case_id','material_revision','status','created_at','updated_at','parent_run_id','cancel_requested')}
@@ -97,8 +100,9 @@ def resume(run_id:str,body:Resume):
  # Claim the run before submitting so duplicate clicks cannot enqueue it twice.
  with db() as c:
   c.execute('BEGIN IMMEDIATE')
-  if row.get('error_code')=='investigation_limit':
-   if not body.continue_budget or body.continuation_key!=public(row)['business']['continuation_key']:raise HTTPException(409,'请确认继续未完成核查。')
+  from backend.agent.user_result import effective_error,continuation_key
+  if effective_error(row)=='investigation_limit':
+   if not body.continue_budget or body.continuation_key!=continuation_key(row):raise HTTPException(409,'请确认继续未完成核查。')
    from backend.agent.budget import extend
    if not extend(c,run_id,body.continuation_key):raise HTTPException(409,'该次继续请求已处理，请刷新。')
   if c.execute("SELECT 1 FROM agent_runs WHERE case_id=? AND id<>? AND status IN ('queued','running','waiting_input','recoverable')",(row['case_id'],run_id)).fetchone():raise HTTPException(409,'当前项目已有其他未结束的调查')
