@@ -15,7 +15,7 @@ from backend.agent.skills import load_skill
 from backend.agent.tools import Action,execute
 from backend.agent.model import call_json
 
-ENGINE_VERSION='agent-queue-v6-risk'
+ENGINE_VERSION='agent-queue-v7-scoped-classification'
 
 class InvestigationState(TypedDict,total=False):
  run_id:str

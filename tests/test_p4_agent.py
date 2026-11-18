@@ -19,7 +19,9 @@ class AgentTests(P3ApiTests):
   for p in self.extra:p.stop()
   super().tearDown()
  def seed(self):
-  self.add('模板.txt',BASE,'tender_template');a=self.add('甲.txt',BASE+'\n'+UNIQUE,'bid','甲');b=self.add('乙.txt',BASE+'\n'+UNIQUE,'bid','乙')
+  # Graph/failure/evidence tests need a concrete anomaly, not ordinary overlap.
+  anomaly=UNIQUE+'运输费17×23=398。'
+  self.add('模板.txt',BASE,'tender_template');a=self.add('甲.txt',BASE+'\n'+anomaly,'bid','甲');b=self.add('乙.txt',BASE+'\n'+anomaly,'bid','乙')
   screened=screen_case(self.cid);text=next(x for x in screened['results'] if x['tool']=='compare_documents');return a,b,text['findings_candidates'][0]['left']
  def unit_model(self,run_id,instruction,context):
   tasks=context.get('hypotheses') or context.get('tasks') or []

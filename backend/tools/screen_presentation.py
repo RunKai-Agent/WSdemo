@@ -1,6 +1,6 @@
 """Operator summaries: execution completion is independent of findings and coverage."""
 from backend.tools.assessment_contract import digest
-VERSION='screen-summary-v1'
+VERSION='screen-summary-v2-cover-classification'
 TOOL_NAMES={'compare_documents':'文本比对','analyze_quote_pattern':'报价比较','screen_bid_handlers':'办理人检查','screen_management_members':'管理人员检查','inspect_mixed_documents':'主体字段检查','screen_history':'历史记录检查'}
 
 def summarize(snapshot,lookup=None,reviews=None):

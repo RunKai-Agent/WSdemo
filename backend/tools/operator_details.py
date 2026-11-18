@@ -7,32 +7,105 @@ def review_key(tool,item):
 
 FIELD_NAMES={'principal':'委托单位','authorization_scope':'授权事项','subject_type':'人员或机构类型','lot_id':'标段','bidder_id':'所属投标人','source_id':'原文来源'}
 
-def common_header(text):
- lines=[x.strip() for x in text.splitlines() if x.strip()]
+def common_header(text,template_context=None):
+ """Recognize cover-only fragments, never arbitrary text containing a title.
+
+ Extended cover fields must agree with the supplied tender cover. Plain legacy
+ labels retain their old behavior when no template context was available.
+ """
+ import unicodedata
+ def clean(value):return re.sub(r'\s+','',unicodedata.normalize('NFKC',value)).lower()
+ context=clean(template_context) if template_context is not None else None
+ labels=r'项目名称|项目编号|标段编号|标段名称|标段|投标截止日期|投标截止|投标人名称'
  def known(line):
-  if re.fullmatch(r'(项目名称|项目编号|标段编号|标段名称|投标人名称)\s*[:：][^:：\n]{1,150}',line):return True
+  value=clean(line)
+  if value in ('模拟工程资料仅供测试','模拟工程资料,仅供测试','仅供软件测试','仅供测试'):return True
   if re.fullmatch(r'【虚构模拟材料[|｜]仅供软件测试】(?:[^:：]{0,80}投标文件)?',line):return True
-  return bool(re.fullmatch(r'(?:[^:：\n]{0,70}投标文件|施工组织关键方案说明)(?:[（(]合成演示[）)])?',line))
+  # Label/value sequences may share a PDF rectangle and have no colon.
+  fields=list(re.finditer(r'(?:'+labels+r')[:：]?',value))
+  if fields and fields[0].start()==0:
+   for i,match in enumerate(fields):
+    field=match.group().rstrip(':：');item=value[match.end():fields[i+1].start() if i+1<len(fields) else len(value)]
+    if not item or len(item)>150:return False
+    if field=='投标人名称':return False  # same owner fields need identity checks
+    if context is None:
+     if not re.fullmatch(r'(项目名称|项目编号|标段编号|标段名称)\s*[:：][^:：\n]{1,150}',line):return False
+    elif item not in context:return False
+   return True
+  title=re.fullmatch(r'(.*?)(?:投标文件|招标文件)(商务技术卷|商务技术部分|商务卷|技术卷|商务部分|技术部分|正本|副本)?',value)
+  if title:
+   prefix=title[1]
+   return len(prefix)<=70 and (not prefix or context is None or prefix in context)
+  if re.fullmatch(r'施工组织关键方案说明(?:[（(]合成演示[）)])?',line):return True
+  # Standalone project names are ordinary only with a tender-cover reference.
+  return bool(context and len(value)>=6 and value.endswith(('工程','项目')) and value in context)
+ lines=[line.strip() for line in text.splitlines() if line.strip()]
  return bool(lines) and all(known(line) for line in lines)
+
+def cover_context(snapshot,lookup):
+ """Resolve only first-page tender fragments; do not scan historical references."""
+ from backend.s9.payloads import resolve
+ refs={};objects=snapshot.get('text_objects',{});declared=False
+ for group in snapshot.get('results',[]):
+  blocks=group.get('metrics',{}).get('source_blocks',{}).get('templates')
+  if blocks is None:continue
+  declared=True
+  for value in blocks:
+   try:block=resolve(value,objects)
+   except (KeyError,TypeError):continue
+   location={**block.get('location',{}),**block.get('layout',{})}
+   if location.get('page') not in (None,1) or location.get('line',0) not in (None,0) and location.get('line',0)>30:continue
+   if block.get('source'):refs[block['source']]=True
+ return '\n'.join(row['excerpt'] for ref in refs if (row:=lookup(ref))) if declared else None
+
+def specific_text_anomaly(group,item,records,context,template_docs):
+ # Repetition alone is an observation. Keep concrete, source-bound anomalies
+ # in the same queue that drives the headline and Agent tasks.
+ if any(not record for record in records):return False
+ texts=[r.get('excerpt','') for r in records]
+ if context is not None and any(re.match(r'^(?:项目名称|项目编号|标段编号)\s*[:：]?',t) and not common_header(t,context) for t in texts):return True
+ if not any(re.search(r'\d\s*[×*].*[=＝]|本次.*(?:编制|落款|项目经理|技术负责人|保证金)|证件编号|身份编号|付款账户',t) for t in texts):return False
+ from backend.material_analysis.adjudication import judge
+ docs=[]
+ for record in records:
+  if not record.get('bidder_id') or not record.get('file_id'):continue
+  docs.append({'ref':record.get('source',''),'file_id':record['file_id'],'role':'bid','bidder':record['bidder_id'],'lot':next((p.get('lot_id','') for p in group.get('contract',{}).get('parties',[]) if p.get('file_id')==record['file_id']),''),'text':record['excerpt'],'quality':record.get('quality_flags',[])})
+ if not docs or any(not d['lot'] for d in docs):return False
+ return judge([*docs,*template_docs()],scope='single')['decision']=='risk'
 
 def details(snapshot,lookup=None,reviews=None):
  lookup=lookup or (lambda eid:None)
  rows=[];people=[];reviews=reviews or {}
- assessment=snapshot.get('assessment',{})
+ assessment=snapshot.get('assessment',{});context=cover_context(snapshot,lookup);templates=None
+ def template_docs():
+  nonlocal templates
+  if templates is None:
+   from backend.s9.payloads import resolve
+   templates=[];seen=set()
+   for group in snapshot.get('results',[]):
+    for value in group.get('metrics',{}).get('source_blocks',{}).get('templates',[]):
+     try:block=resolve(value,snapshot.get('text_objects',{}))
+     except (KeyError,TypeError):continue
+     ref=block.get('source')
+     if not ref or ref in seen:continue
+     seen.add(ref);row=lookup(ref)
+     if row:templates.append({'ref':ref,'role':'tender_template','text':row['excerpt']})
+  return templates
  for gi,g in enumerate(snapshot.get('results',[])):
   for ci,item in enumerate(g.get('findings_candidates',[])):
    sources=references(item)
    matched_sources=[v.get('source') for side in ('left_sources','right_sources') for v in item.get(side,[]) if v.get('source')] or [item[k] for k in ('left','right') if item.get(k)] or sources
-   records=[lookup(eid) for eid in matched_sources]
-   general=g['tool']=='compare_documents' and bool(records) and all(r and common_header(r.get('excerpt','')) for r in records)
+   records=[({**row,'source':eid} if (row:=lookup(eid)) else None) for eid in matched_sources]
+   general=g['tool']=='compare_documents' and bool(records) and all(r and common_header(r.get('excerpt',''),context) for r in records)
    oid=digest([snapshot.get('case_id'),g['tool'],g.get('inputs'),item])
    obs=next((o for o in assessment.get('observations',[]) if o.get('id')==oid),{})
    explained=obs.get('investigation_status')=='explained'
    review=reviews.get(item.get('content_group_id') if g['tool']=='compare_documents' else review_key(g['tool'],item),{})
    if obs.get('issue_id'):review=reviews.get('issue:'+obs['issue_id'],review)
    decision=review.get('decision')
-   category='excluded' if decision=='excluded' else 'clue' if decision in ('confirmed','needs_more') else 'explained' if explained else 'issue' if obs.get('status')=='supported_for_review' else 'general' if general else 'clue'
-   rows.append({'id':oid,'tool':g['tool'],'group_index':gi,'candidate_index':ci,'category':category,'manual_review':review,'reason':('人工排除：'+review.get('note','')) if decision=='excluded' else '调查已有正常解释' if explained else '本段相同内容仅涉及材料标题、项目基本信息或投标人字段，不含实质方案内容' if general else '存在相同正文，尚需核查共同来源及自主编制情况' if g['tool']=='compare_documents' else '','evidence_ids':sources,'summary':(str(item.get('length',len(item.get('text',''))))+'字相同正文') if g['tool']=='compare_documents' else item.get('title') or item.get('interpretation') or item.get('reason') or '记录存在关联','excerpt':item.get('text',''),'subjects':[p.get('bidder','') for p in g.get('contract',{}).get('parties',[])]})
+   specific=g['tool']!='compare_documents' or specific_text_anomaly(g,item,records,context,template_docs)
+   category='excluded' if decision=='excluded' else 'clue' if decision in ('confirmed','needs_more') else 'explained' if explained else 'issue' if obs.get('status')=='supported_for_review' else 'general' if general else 'observation' if item.get('support_only') else 'clue' if specific else 'observation'
+   rows.append({'id':oid,'tool':g['tool'],'group_index':gi,'candidate_index':ci,'category':category,'manual_review':review,'source_valid':bool(records) and all(records) if g['tool']=='compare_documents' else None,'quality_unverified':any(r and any('ocr' in q.lower() or 'unverified' in q.lower() for q in r.get('quality_flags',[])) for r in records) if g['tool']=='compare_documents' else False,'reason':('人工排除：'+review.get('note','')) if decision=='excluded' else '调查已有正常解释' if explained else '本段相同内容仅涉及材料标题、项目基本信息或投标人字段，不含实质方案内容' if general else '仅记录相同正文，现有依据未形成具体风险线索；原文仍可供深度调查检索' if category=='observation' else '存在具体异常对应，需调查正常解释及相关出处' if g['tool']=='compare_documents' else '','evidence_ids':sources,'summary':(str(item.get('length',len(item.get('text',''))))+'字相同正文') if g['tool']=='compare_documents' else item.get('title') or item.get('interpretation') or item.get('reason') or '记录存在关联','excerpt':item.get('text',''),'subjects':[p.get('bidder','') for p in g.get('contract',{}).get('parties',[])]})
   if g['tool'] not in ('screen_bid_handlers','screen_management_members'):continue
   for x in g.get('exclusions',[]):
    if x.get('relation')=='identifier_conflict':continue
@@ -56,15 +129,17 @@ def details(snapshot,lookup=None,reviews=None):
  return rows,people
 
 def source_lookup(case_id):
+ import json
  from backend.db import db
  from backend.agent.graph import verify_id
  cache={};file_cache={};hashes={}
  def read(eid):
   if eid not in cache:
    with db() as c:
-    r=c.execute('SELECT e.excerpt,e.file_id,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
+    r=c.execute('SELECT e.excerpt,e.file_id,e.source_location,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
    cache[eid]=dict(r) if r and verify_id(case_id,eid,hashes) else None
    if cache[eid]:
+    cache[eid]['quality_flags']=json.loads(r['source_location']).get('quality_flags',[])
     fid=r['file_id']
     if fid not in file_cache:
      with db() as c:blocks=[dict(x) for x in c.execute('SELECT id,excerpt FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,fid))]

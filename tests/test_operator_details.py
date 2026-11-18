@@ -11,8 +11,8 @@ class OperatorDetailsTests(unittest.TestCase):
   p=summarize(s,lambda e:{'excerpt':'项目名称：清岚道路工程'})
   self.assertEqual((p['clue_count'],p['general_count']),(0,1));self.assertEqual(s,before)
   p=summarize(s,lambda e:{'excerpt':'施工工法：特殊配比1比3'})
-  self.assertEqual((p['clue_count'],p['general_count']),(1,0));self.assertEqual(p['clues'][0]['group_index'],0)
-  self.assertEqual(summarize(s,lambda e:None)['clue_count'],1)
+  self.assertEqual((p['clue_count'],p['general_count']),(0,0));self.assertEqual(p['candidate_records'][0]['category'],'observation')
+  self.assertFalse(summarize(s,lambda e:None)['candidate_records'][0]['source_valid'])
  def test_substantive_text_not_filtered_by_header_keyword(self):
   self.assertFalse(common_header('项目名称：道路工程\n本方案采用特殊工序'))
   self.assertFalse(common_header('投标文件采用完全相同的特殊配比'))
