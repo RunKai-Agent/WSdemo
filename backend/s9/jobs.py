@@ -44,7 +44,18 @@ def create(case_id):
  with db() as c:
   c.execute('PRAGMA busy_timeout=250')
   c.execute('BEGIN IMMEDIATE');snap=snapshot(c,case_id);key=digest(snap)
-  old=c.execute("SELECT id,input_key FROM s9_jobs WHERE case_id=? AND status IN ('queued','running','paused')",(case_id,)).fetchone()
+  old=c.execute("SELECT id,input_key,status FROM s9_jobs WHERE case_id=? AND status IN ('queued','running','paused')",(case_id,)).fetchone()
+  # The material stage belongs to the existing screen. Repeated starts with
+  # identical inputs join it instead of queueing behind its own compute lock.
+  from backend.material_analysis import jobs as materials
+  if materials.enabled():
+   done=c.execute("SELECT id FROM s9_jobs WHERE case_id=? AND input_key=? AND status='completed' ORDER BY rowid DESC LIMIT 1",(case_id,key)).fetchone()
+   if done and c.execute("SELECT 1 FROM sqlite_master WHERE name='material_analysis_jobs'").fetchone():
+    pending=c.execute("SELECT manifest_json FROM material_analysis_jobs WHERE case_id=? AND status IN ('queued','running') ORDER BY created DESC LIMIT 1",(case_id,)).fetchone()
+    manifest=json.loads(pending[0]) if pending else {}
+    if pending and all(manifest.get(k)==v for k,v in snap.items()) and (not old or old['status']=='queued'):
+     if old:c.execute("UPDATE s9_jobs SET status='cancelled',error='duplicate_inflight',cancel_requested=1,lease_token=NULL,lease_until=NULL WHERE id=?",(old['id'],))
+     return done['id']
   if old:
    if old['input_key']==key:return old['id']
    c.execute("UPDATE s9_jobs SET status='failed',error='materials_changed',lease_token=NULL,lease_until=NULL WHERE id=?",(old['id'],))
@@ -57,6 +68,9 @@ def get(case_id,job_id,include_result=False):
  with db() as c:
   row=c.execute('SELECT * FROM s9_jobs WHERE id=? AND case_id=?',(job_id,case_id)).fetchone()
   if not row:raise LookupError('初筛任务不存在')
+  if row['error']=='duplicate_inflight':
+   joined=c.execute("SELECT * FROM s9_jobs WHERE case_id=? AND input_key=? AND status='completed' ORDER BY rowid DESC LIMIT 1",(case_id,row['input_key'])).fetchone()
+   if joined:row=joined
   current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
   result={k:row[k] for k in ('id','case_id','material_revision','status','total_batches','completed_batches','error','created_at','updated_at')}
   from backend.s9.results import describe
@@ -78,6 +92,7 @@ def get(case_id,job_id,include_result=False):
   result['contract']['label']=LABELS[result['contract']['state']]
   if result['stale']:result['contract'].update(state='partial',label=LABELS['partial'],candidate_count=None)
   result['result_available']=row['status']=='completed' and not result['stale']
+  if row['status']=='queued' and c.execute("SELECT 1 FROM sqlite_master WHERE name='material_analysis_jobs'").fetchone() and c.execute("SELECT 1 FROM material_analysis_jobs WHERE status='running' LIMIT 1").fetchone():result['queue_reason']='正在完成上一轮材料检查，本任务等待共用计算资源。'
   if include_result and row['result_json']:result['result']=value if row['status']=='completed' else loads_snapshot(row['result_json'])
   return result
 

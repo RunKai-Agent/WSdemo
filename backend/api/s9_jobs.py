@@ -13,7 +13,7 @@ def with_material_check(case_id,row):
  from backend.material_analysis import jobs as materials
  if row and row.get('status')=='completed' and not row.get('stale') and materials.enabled():
   value=materials.get(case_id)
-  row={**row,'material_check':{'status':value['status'],'pending':not value.get('stale') and value['status'] in ('queued','running'),'incomplete':value.get('stale',False) or value['status']!='completed'}}
+  row={**row,'material_check':{'status':value['status'],'phase':value.get('phase'),'progress':value.get('progress',0),'pending':not value.get('stale') and value['status'] in ('queued','running'),'incomplete':value.get('stale',False) or value['status']!='completed'}}
  return row
 
 @router.post('/api/cases/{case_id}/screen/jobs',status_code=202)
