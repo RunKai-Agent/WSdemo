@@ -1,11 +1,14 @@
 """Evidence-bound business decisions. Similarity is never a publication criterion."""
 import json,re,hashlib
+from functools import lru_cache
 from decimal import Decimal
 from backend.material_analysis.presentation import prose
 VERSION='risk-adjudication-v2'
 RULES={'R01':'本次投标编制或办理人员关联','R02':'本次拟派管理人员身份关联','R03':'本次投标主体信息错置','R04':'自主材料共同异常','R05':'自主报价呈异常规律','R06':'保证金付款来源关联','R07':'可比历史行为异常'}
 
+@lru_cache(maxsize=8192)
 def norm(s):return re.sub(r'\s+','',str(s)).strip('。；;')
+@lru_cache(maxsize=32768)
 def field(text,label):
  m=re.search(r'(?:'+label+r')[：:]\s*([^；;，,。\n]{1,100})',text)
  return m.group(1).strip() if m else ''
@@ -80,7 +83,14 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
  return result('insufficient','现有材料仅支持相同字段、文字或语义对应，未建立具体异常事实。',docs)
 
 def documents(cid,refs):
- from backend.db import db
+ from .batch import current
+ prepared=current(cid)
+ if prepared is not None and all(r in prepared['docs'] for r in refs):return [dict(prepared['docs'][r]) for r in dict.fromkeys(refs)]
+ from backend.tools.source_verification import session
+ with session():return _documents(cid,refs)
+
+def _documents(cid,refs):
+ from backend.tools.source_verification import connection
  from backend.material_analysis import store
  result=[]
  for ref in dict.fromkeys(refs):
@@ -88,14 +98,14 @@ def documents(cid,refs):
    s=store.read_source(cid,ref);p=s['payload']
    if s['kind']=='relation':
     result.extend(documents(cid,p.get('parents',[])));continue
-   with db() as c:meta=c.execute('SELECT role,bidder_id,NULL AS lot_id FROM document_metadata WHERE file_id=?',(s['file_id'],)).fetchone()
+   with connection() as c:meta=c.execute('SELECT role,bidder_id,NULL AS lot_id FROM document_metadata WHERE file_id=?',(s['file_id'],)).fetchone()
    result.append({'ref':ref,'file_id':s['file_id'],'text':p.get('text',p.get('record','')),'role':meta['role'],'bidder':meta['bidder_id'] or field(p.get('text',''),'投标人名称|投标人'),'lot':meta['lot_id'] or p.get('lot',''),'quality':p.get('quality',[]) or p.get('location',{}).get('quality_flags',[])})
   else:
    from backend.agent.graph import verify_id
    if not verify_id(cid,ref,{}):raise ValueError('invalid_evidence_reference')
-   with db() as c:s=c.execute('SELECT e.excerpt,e.file_id,e.source_location,m.role,m.bidder_id,NULL AS lot_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(ref,cid)).fetchone()
+   with connection() as c:s=c.execute('SELECT e.excerpt,e.file_id,e.source_location,m.role,m.bidder_id,NULL AS lot_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(ref,cid)).fetchone()
    if s:result.append({'ref':ref,'file_id':s['file_id'],'text':s['excerpt'],'role':s['role'],'bidder':s['bidder_id'],'lot':s['lot_id'],'quality':json.loads(s['source_location']).get('quality_flags',[])})
- with db() as c:
+ with connection() as c:
   for d in result:
    lot=c.execute('SELECT lot_id FROM s8_document_lots WHERE case_id=? AND file_id=? ORDER BY id DESC LIMIT 1',(cid,d['file_id'])).fetchone()
    if lot:d['lot']=lot[0]
@@ -103,13 +113,27 @@ def documents(cid,refs):
 
 def evaluate(cid,refs,kind='semantic',payload=None,extra_refs=()):
  from backend.db import db
- try:docs=documents(cid,[*refs,*extra_refs])
+ try:
+  from .batch import templates
+  prepared=templates(cid)
+  if prepared is not None and all(r in prepared['docs'] for r in [*refs,*extra_refs]):
+   docs=[dict(prepared['docs'][r]) for r in dict.fromkeys([*refs,*extra_refs])]
+  else:docs=documents(cid,[*refs,*extra_refs])
  except (LookupError,ValueError,OSError):return result('incomplete','来源暂不可用，未作出风险判断。')
- with db() as c:scope=c.execute('SELECT mode,lot_id FROM project_lot_scope WHERE case_id=?',(cid,)).fetchone()
+ if prepared is not None:scope=prepared['scope']
+ else:
+  with db() as c:scope=c.execute('SELECT mode,lot_id FROM project_lot_scope WHERE case_id=?',(cid,)).fetchone()
  if scope and scope['mode']=='single':
   for d in docs:
    if not d.get('lot'):d['lot']=scope['lot_id'] or '__whole_project__'
  return judge(docs,kind,payload,scope['mode'] if scope else 'unknown')
+
+def template_refs(cid,revision):
+ from .batch import current
+ prepared=current(cid,revision)
+ if prepared is not None:return prepared['refs']
+ from .index import items
+ return [d['id'] for d in items(cid,revision,'text') if d['role']=='tender_template']
 
 def row_decision(cid,row):
  """Read only a decision that is bound to current source hashes; legacy states aren't proofs."""
@@ -119,7 +143,7 @@ def row_decision(cid,row):
  if current and current.get('version')==VERSION:
   if not all(store.verify(cid,e) if e.startswith('material:') else __import__('backend.agent.graph',fromlist=['verify_id']).verify_id(cid,e,{}) for e in dict.fromkeys(refs+current.get('evidence_ids',[]))):return result('incomplete','来源暂不可用，未作出风险判断。')
   return current
- templates=[d['id'] for d in index.items(cid,row['revision'],'text') if d['role']=='tender_template']
+ templates=template_refs(cid,row['revision'])
  return evaluate(cid,refs,row.get('kind','semantic'),p,templates)
 
 def candidate_pairs(bids,extra_fields=()):
@@ -161,7 +185,7 @@ def scan(job,check):
   decision=judge([a,b,*templates],scope=scope['mode'] if scope else 'unknown')
   if decision['decision']!='risk' or decision['fact_key'] in seen:continue
   seen.add(decision['fact_key']);store.publish(job['case_id'],job['revision'],job['input_key'],'discovery',{'title':decision['title'],'reason':decision['reason']},decision['evidence_ids'],stable_key=decision['fact_key']);n+=1
- current=store.current(job['case_id']);existing={r['stable_key'] for r in current if r['input_key']==job['input_key']}
+ current=store.current(job['case_id'],migration_key=job['input_key']);existing={r['stable_key'] for r in current if r['input_key']==job['input_key']}
  migrated=0
  for old in current:
   check()
@@ -177,7 +201,7 @@ def model_gate(cid,task,outcome,review):
  from backend.db import db
  refs=list(dict.fromkeys([*task.get('evidence_ids',[]),*[q['evidence_id'] for q in outcome.get('facts',[])],*[q['evidence_id'] for q in outcome.get('normal_checks',[])]]))
  with db() as c:rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(cid,)).fetchone()[0]
- templates=[d['id'] for d in index.items(cid,rev,'text') if d['role']=='tender_template']
+ templates=template_refs(cid,rev)
  decision=evaluate(cid,refs,'discovery',{},templates)
  proposal=outcome.get('risk') or {}
  if decision['decision']=='risk':
@@ -233,7 +257,7 @@ def legacy_decision(cid,item,screen):
   value=result('risk',strong['reason'],rule=strong['rule_id'],signature=strong['id'],criteria=strong.get('roles',[]))
   return {**value,'title':strong['title'],'evidence_ids':refs,'subjects':strong['subjects'],'lot_id':strong['lot_id'],'fact_key':strong['id'],'fact_state':'grounded'}
  with db() as c:rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(cid,)).fetchone()[0]
- templates=[d['id'] for d in index.items(cid,rev,'text') if d['role']=='tender_template']
+ templates=template_refs(cid,rev)
  docs=documents(cid,[*refs,*templates])
  if item.get('kind')=='analyze_quote_pattern':
   group=next((g for g in screen.get('results',[]) if g['tool']=='analyze_quote_pattern' and set(refs)<=set(g.get('evidence_ids',[]))),None)

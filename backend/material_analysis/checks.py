@@ -13,6 +13,12 @@ def text_checks(job,check):
  cid,rev=job['case_id'],job['revision'];items=index.items(cid,rev,'text');templates=[x for x in items if x['role']=='tender_template'];bids=[x for x in items if x['role'] in ('bid','quote','supplement') and x['bidder_id'] and len(x['payload']['text'])>=20]
  if not bids:return {'semantic':'没有足够的可比文字材料','semantic_pairs':0}
  all_items=templates+bids;vectors=semantic.embeddings([x['payload']['text'] for x in all_items],check);template_vectors=vectors[:len(templates)];bv=vectors[len(templates):];count=0
+ template_matches=np.zeros(len(bids),dtype=bool)
+ if len(templates):
+  for start in range(0,len(bids),64):
+   check();template_matches[start:start+64]=np.max(bv[start:start+64]@template_vectors.T,axis=1)>=.9
+ from . import adjudication
+ templates_refs=adjudication.template_refs(cid,rev);groups={}
  for i,a in enumerate(bids):
   check();similarities=bv@bv[i]
   # Only the local nearest neighbours are retrieved. Remaining sources remain searchable.
@@ -25,11 +31,25 @@ def text_checks(job,check):
    score=float(similarities[j])
    if score<.64:continue
    left,right=a['payload']['text'],b['payload']['text'];template=False
-   if len(templates):template=bool(np.max(template_vectors@bv[i])>=.9 and np.max(template_vectors@bv[j])>=.9)
+   if len(templates):template=bool(template_matches[i] and template_matches[j])
    refs=[a['id'],b['id']]
-   if template:
-    store.publish(cid,rev,job['input_key'],'semantic',{'title':'共同要求或模板对应','reason':'双方片段均与已提供招标模板具有较高语义对应，保留为解释，不升级问题。'},refs,state='explained');continue
-   publish(job,'semantic','不同投标材料存在语义对应片段','片段在表述或顺序不同的情况下仍具有语义对应，需结合自主内容、具体参数和共同来源核实。',refs,semantic_score=round(score,4));count+=1
+   payload={'title':'共同要求或模板对应' if template else '不同投标材料存在语义对应片段','reason':'双方片段均与已提供招标模板具有较高语义对应，保留为解释，不升级问题。' if template else '片段在表述或顺序不同的情况下仍具有语义对应，需结合自主内容、具体参数和共同来源核实。','semantic_score':round(score,4)}
+   decision=adjudication.evaluate(cid,refs,'semantic',payload,templates_refs)
+   if decision['decision']=='risk':
+    store.publish(cid,rev,job['input_key'],'semantic',payload,refs)
+   else:
+    # Preserve every evaluated pair in one compact positional catalog; ordinary
+    # matches do not need thousands of copies of the same template evidence.
+    key=store.dumps([sorted((a['file_id'],b['file_id'])),decision['decision'],decision['reason'],decision['rule_id'],decision['normal_checks'],decision['missing']])
+    group=groups.setdefault(key,{'payload':payload,'decision':decision,'pairs':[],'refs':set()})
+    group['pairs'].append([a['id'],b['id'],round(score,4)]);group['refs'].update(refs)
+   if not template:count+=1
+ for key,group in groups.items():
+  check();sources=sorted(group['refs']);positions={ref:n for n,ref in enumerate(sources)}
+  catalog={'version':'semantic-pairs-v1','sources':sources,'pairs':[[positions[a],positions[b],score] for a,b,score in group['pairs']]}
+  evidence=list(dict.fromkeys([*sources,*group['decision']['evidence_ids']]))
+  decision={**group['decision'],'evidence_ids':evidence,'fact_key':store.digest(['semantic-group-v1',key])[:32]}
+  store.publish(cid,rev,job['input_key'],'semantic',{**group['payload'],'comparison_count':len(catalog['pairs']),'comparison_catalog':catalog},evidence,stable_key=decision['fact_key'],_group_decision=decision)
  return {'semantic':'已按片段检索并形成可追溯候选','semantic_pairs':count,'semantic_scope':'每片段保留最多12个近邻；其余材料仍可由Agent按问题检索，不声称所有语义关系已排除'}
 
 def common_checks(job,check):

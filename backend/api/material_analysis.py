@@ -9,6 +9,15 @@ router=APIRouter()
 LABELS={'none':'尚未执行多维核查','queued':'等待多维核查','running':'正在检查材料','completed':'多维核查完成','failed':'部分检查未完成','cancelled':'多维核查已取消'}
 KINDS={'semantic':'语义对应','visual':'图像对应','special':'共同特殊对应','discovery':'跨附件调查'}
 def view(cid,offset=0,limit=10,snapshot_ref=None):
+ from backend.material_analysis.verification import session
+ from backend.material_analysis.batch import session as prepared
+ with db() as c:revision=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(cid,)).fetchone()
+ if not revision:raise HTTPException(404,'项目不存在')
+ try:
+  with session(),prepared(cid,revision[0],allow_missing=True):return _view(cid,offset,limit,snapshot_ref)
+ except ValueError:raise HTTPException(409,'材料来源已变化，请重新检查')
+
+def _view(cid,offset=0,limit=10,snapshot_ref=None):
  from backend.overview.service import stamp
  from backend.material_analysis import adjudication
  from backend.api.p3 import latest_screen

@@ -46,7 +46,10 @@ def work(ident,stop=None,caller_check=None):
    start=next((n for n,(name,_) in enumerate(stages) if name==row['phase']),0)
    for n,(name,action) in enumerate(stages[start:],start):
     check(True)
-    try:coverage.update(action());coverage.pop('semantic_unavailable',None) if name=='semantic' else None
+    try:
+     from .batch import session as publication_batch
+     with publication_batch(row['case_id'],row['revision'],prepare_templates=name!='index'):coverage.update(action())
+     coverage.pop('semantic_unavailable',None) if name=='semantic' else None
     except RuntimeError as exc:
      if name!='semantic' or str(exc)!='semantic_model_not_ready':raise
      coverage['semantic_scope']='语义模型尚未准备，文字语义部分未评估；其他能力独立执行。';coverage['semantic_unavailable']=True

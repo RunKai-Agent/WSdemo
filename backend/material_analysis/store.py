@@ -3,7 +3,7 @@ import hashlib,json,time,uuid
 from collections import OrderedDict
 from pathlib import Path
 from backend.db import db
-VERSION='material-analysis-v3-risk'
+VERSION='material-analysis-v4-grouped-semantic'
 _file_checks=OrderedDict()
 def file_valid(path,sha):
  try:
@@ -24,6 +24,7 @@ def install():
  CREATE TABLE IF NOT EXISTS material_vectors(model_key TEXT NOT NULL,text_hash TEXT NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(model_key,text_hash));
  CREATE TABLE IF NOT EXISTS material_publications(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,stable_key TEXT NOT NULL,case_id TEXT NOT NULL,revision INTEGER NOT NULL,input_key TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,run_id TEXT,payload_json TEXT NOT NULL,evidence_json TEXT NOT NULL,created REAL NOT NULL);
  CREATE INDEX IF NOT EXISTS material_publication_lookup ON material_publications(case_id,revision,stable_key,sequence);
+ CREATE INDEX IF NOT EXISTS material_publication_current ON material_publications(case_id,revision,input_key,stable_key,sequence);
  CREATE TABLE IF NOT EXISTS material_explorations(run_id TEXT PRIMARY KEY,input_key TEXT NOT NULL,result_json TEXT NOT NULL);
  ''')
 def manifest(case_id):
@@ -33,11 +34,25 @@ def manifest(case_id):
  return {**value,'analysis_version':VERSION,'semantic_model':MODEL_KEY}
 def source(case_id,revision,file,kind,payload):
  value=[case_id,revision,file['id'],file['sha'],kind,payload];ident='material:'+digest(value)[:32]
- with db() as c:c.execute('INSERT OR IGNORE INTO material_sources VALUES(?,?,?,?,?,?,?)',(ident,case_id,file['id'],revision,kind,file['sha'],dumps(payload)))
+ from contextlib import nullcontext
+ from .batch import current
+ batch=current(case_id,revision)
+ with (nullcontext(batch['connection']) if batch else db()) as c:
+  c.execute('INSERT OR IGNORE INTO material_sources VALUES(?,?,?,?,?,?,?)',(ident,case_id,file['id'],revision,kind,file['sha'],dumps(payload)))
+  if batch:
+   batch['writes']+=1
+   if batch['writes']%32==0:c.commit()
  return ident
 
 def read_source(case_id,ident,check=True):
- with db() as c:
+ from .verification import cached,remember
+ prior=cached(case_id,ident) if check else None
+ if prior is not None:return prior
+ from backend.tools.source_verification import connection
+ from .batch import current
+ from contextlib import nullcontext
+ batch=current(case_id)
+ with (nullcontext(batch['connection']) if batch else connection()) as c:
   row=c.execute('SELECT s.*,f.name FROM material_sources s JOIN files f ON f.id=s.file_id AND f.case_id=s.case_id WHERE s.id=? AND s.case_id=?',(ident,case_id)).fetchone()
  if not row:raise LookupError('原文来源不存在')
  value=dict(row);payload=json.loads(value.pop('payload_json'));value['payload']=payload
@@ -53,10 +68,14 @@ def read_source(case_id,ident,check=True):
   if value['kind']=='region':
    image=Path(database.DATA_DIR)/'material-regions'/payload['image_hash']
    if not file_valid(image,payload['image_hash']):raise ValueError('区域缓存校验失败')
+ if check:remember(case_id,ident,value)
  return value
 
 def verify(case_id,ident):
- try:read_source(case_id,ident);return True
+ try:
+  from .verification import known,remember
+  if known(case_id,ident):return True
+  value=read_source(case_id,ident);remember(case_id,ident,value);return True
  except (OSError,ValueError,LookupError):return False
 
 def text(case_id,ident):
@@ -73,11 +92,16 @@ def source_signature(case_id,eid):
  if value['kind']=='relation':return digest(['relation',sorted(source_signature(case_id,e) for e in p.get('parents',[])),p.get('record')])
  return digest([value['file_id'],value['file_sha'],value['kind'],p.get('page'),p.get('bbox'),p.get('image_hash')])
 
-def publish(case_id,revision,input_key,kind,payload,evidence,state='candidate',origin='screen',run_id=None,stable_key=None):
+def publish(case_id,revision,input_key,kind,payload,evidence,state='candidate',origin='screen',run_id=None,stable_key=None,_group_decision=None):
  if not evidence or not all(verify(case_id,e) if e.startswith('material:') else __import__('backend.agent.graph',fromlist=['verify_id']).verify_id(case_id,e,{}) for e in evidence):raise ValueError('invalid_evidence_reference')
  from backend.material_analysis import adjudication,index
- templates=[s['id'] for s in index.items(case_id,revision,'text') if s['role']=='tender_template']
- decision=adjudication.evaluate(case_id,evidence,kind,payload,templates)
+ from .batch import current
+ batch=current(case_id,revision)
+ templates=batch['refs'] if batch else [s['id'] for s in index.items(case_id,revision,'text') if s['role']=='tender_template']
+ if _group_decision is not None:
+  if _group_decision.get('version')!=adjudication.VERSION or _group_decision.get('decision') not in ('explained','insufficient','incomplete') or not set(_group_decision.get('evidence_ids',[]))<=set(evidence):raise ValueError('invalid_group_judgment')
+  decision=_group_decision
+ else:decision=adjudication.evaluate(case_id,evidence,kind,payload,templates)
  proposed=payload.get('agent_judgment',{})
  if origin=='agent' and proposed.get('version')==adjudication.VERSION and set(proposed.get('evidence_ids',[]))<=set(evidence):decision=proposed
  payload={**payload,'judgment':decision}
@@ -90,18 +114,28 @@ def publish(case_id,revision,input_key,kind,payload,evidence,state='candidate',o
  signatures=[source_signature(case_id,eid) for eid in evidence]
  stable_key=stable_key or digest([kind,sorted(signatures),payload.get('question',payload.get('title'))])[:32]
  ident=digest([stable_key,revision,input_key,state,payload,evidence,origin,run_id])[:32]
- with db() as c:
-  current=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
-  if not current or current[0]!=revision:raise InterruptedError('materials_changed')
+ from contextlib import nullcontext
+ with (nullcontext(batch['connection']) if batch else db()) as c:
+  current_revision=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
+  if not current_revision or current_revision[0]!=revision:raise InterruptedError('materials_changed')
   c.execute('INSERT OR IGNORE INTO material_publications(id,stable_key,case_id,revision,input_key,kind,state,origin,run_id,payload_json,evidence_json,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(ident,stable_key,case_id,revision,input_key,kind,state,origin,run_id,dumps(payload),dumps(evidence),time.time()))
+  if batch:
+   batch['writes']+=1
+   if batch['writes']%32==0:c.commit()
  return ident
 
-def current(case_id,input_key=None,include_history=False):
+def current(case_id,input_key=None,include_history=False,migration_key=None):
  install()
  with db() as c:
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
   if not rev:raise LookupError('项目不存在')
-  rows=c.execute('SELECT * FROM material_publications p WHERE p.case_id=? AND p.sequence=(SELECT MAX(q.sequence) FROM material_publications q WHERE q.case_id=p.case_id AND q.stable_key=p.stable_key AND q.revision=p.revision AND q.input_key=p.input_key) ORDER BY sequence DESC',(case_id,)).fetchall()
+  filters='';args=[case_id]
+  if not include_history:
+   filters+=' AND p.revision=?';args.append(rev[0])
+   if input_key:filters+=' AND p.input_key=?';args.append(input_key)
+  migration=" AND (p.input_key=? OR p.kind<>'semantic' OR p.origin='agent' OR p.state IN ('clue','supported','needs_materials') OR json_extract(p.payload_json,'$.judgment.decision') IS NULL OR json_extract(p.payload_json,'$.judgment.decision') IN ('risk','needs_materials'))" if migration_key else ''
+  if migration_key:args.append(migration_key)
+  rows=c.execute('SELECT * FROM material_publications p WHERE p.case_id=?'+filters+migration+' AND p.sequence=(SELECT MAX(q.sequence) FROM material_publications q WHERE q.case_id=p.case_id AND q.stable_key=p.stable_key AND q.revision=p.revision AND q.input_key=p.input_key) ORDER BY sequence DESC',args).fetchall()
   result=[]
   for row in rows:
    item=dict(row);item['payload']=json.loads(item.pop('payload_json'));item['evidence_ids']=json.loads(item.pop('evidence_json'));item['stale']=item['revision']!=rev[0] or bool(input_key and item['input_key']!=input_key)
