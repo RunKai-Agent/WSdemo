@@ -3,19 +3,25 @@ import re
 from pathlib import Path
 
 COMPANY=r'[\u4e00-\u9fffA-Za-z0-9（）()·&]{4,100}?(?:有限责任公司|股份有限公司|有限公司|合伙企业|事务所)'
-BIDDER=re.compile(r'(?:投标人名称|投标单位名称|投标单位|报价单位|供应商名称)\s*[:：]\s*('+COMPANY+r')')
-LOT=re.compile(r'(?:标段编号|标段ID|标段号|标包编号)\s*[:：]\s*([A-Za-z0-9\u4e00-\u9fff_-]{1,50})',re.I)
+BIDDER_LABELS=('投标人名称','投标单位名称','投标单位','投标人','报价单位','供应商名称')
+BIDDER=re.compile(r'(?:'+ '|'.join(BIDDER_LABELS)+r')\s*[:：]\s*('+COMPANY+r')')
+LOT_LABELS=('标段编号','标段ID','标段号','标包编号','标段')
+LOT=re.compile(r'(?:标段编号|标段ID|标段号|标包编号|(?<![单多])标段)(?:\s*[:：]\s*|\s+)([A-Za-z0-9\u4e00-\u9fff_-]{1,50})',re.I)
 
 def propose(name,parsed):
  blocks=parsed.get('blocks',[]);cells=parsed.get('cells',[])
  lines=[str(x.get('text','')).strip() for x in blocks if x.get('text','').strip()]
  lines += [str(x.get('raw','')).strip() for x in cells if str(x.get('raw','')).strip()]
- lines=lines[:10000]; headings=lines[:30]; roles=set(); reasons=[]
+ lines=lines[:10000]; headings=lines[:30]; roles=set(); reasons=[];review=[]
  for line in headings:
   clean=re.sub(r'\s+','',line)
   if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})招标文件(?:模板)?$',clean):roles.add('tender_template')
   if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标文件|施工关键方案附件|施工组织关键方案说明)(?:[（(].*[）)])?$',clean):roles.add('bid')
   if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标报价书|投标报价表|报价明细|报价文件|报价表)(?:[（(].*[）)])?$',clean):roles.add('quote')
+  # Cover subtitles and volumes are part of a title, not conflicting document roles.
+  if len(clean)<=100 and re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60}投标文件(?:[（(]?(?:商务技术卷|商务技术部分|商务卷|技术卷|商务部分|技术部分|正本|副本)[）)]?)+',clean):roles.add('bid')
+  if re.fullmatch(r'(?:现场踏勘及)?(?:统一答疑|招标答疑|招标澄清)(?:文件|汇编|说明)?',clean):roles.add('tender_template')
+  if re.fullmatch(r'(?:供应)?询价(?:与材料组织)?记录|投标归档(?:与履约前)?核验往来|投标归档与履约前核验往来|资料核验往来|材料组织记录',clean):roles.add('supplement')
  headers={str(c.get('raw','')).strip() for c in cells if int(c.get('row',0))<=5}
  if {'清单编码','规格','单位'}<=headers and headers.intersection({'报价','单价','合价'}):roles.add('quote');reasons.append('报价表明确表头')
  excluded_context=('业绩','招标人','采购人','联合体','分包','其他投标人')
@@ -29,25 +35,40 @@ def propose(name,parsed):
   label=str(c.get('raw','')).strip().rstrip('：:');col=c.get('column');n=lookup.get((c.get('sheet'),c.get('row'),col+1)) if isinstance(col,int) else None
   value=str(n.get('raw','')).strip() if n else ''
   preceding=(row_text.get((c.get('sheet'),c['row']-1),[])+row_text.get((c.get('sheet'),c['row']-2),[])) if isinstance(c.get('row'),int) else []
-  if label in ('投标人名称','投标单位名称','投标单位','报价单位','供应商名称') and not any(word in text for text in preceding for word in excluded_context) and re.fullmatch(COMPANY,value):names.add(value)
-  if label in ('标段编号','标段ID','标段号','标包编号') and re.fullmatch(r'[A-Za-z0-9\u4e00-\u9fff_-]{1,50}',value):lots.add(value)
+  if label in BIDDER_LABELS and not any(word in text for text in preceding for word in excluded_context) and re.fullmatch(COMPANY,value):names.add(value)
+  if label in LOT_LABELS and re.fullmatch(r'[A-Za-z0-9\u4e00-\u9fff_-]{1,50}',value):lots.add(value)
+ # A tender BOQ may have price headings but no offered prices. Do not make up a bidder.
+ if roles in (set(),{'quote'}) and any(re.search(r'招标(?:工程量)?清单',line) for line in headings):
+  price_columns={}
+  for c in cells:
+   label=re.sub(r'\s+','',str(c.get('raw','')))
+   if re.fullmatch(r'(?:综合)?单价(?:[（(]?元[）)]?)?|合价(?:[（(]?元[）)]?)?',label):price_columns[(c.get('sheet'),c.get('column'))]=c.get('row',0)
+  offered=any((c.get('sheet'),c.get('column')) in price_columns and c.get('row',0)>price_columns[(c.get('sheet'),c.get('column'))] and str(c.get('raw','')).strip() for c in cells)
+  if price_columns and not offered:roles.discard('quote');roles.add('supplement')
+ # Compilation company alone is not a bidder declaration. Only use it on a clear
+ # bid cover, corroborated by the exact filename company, with no competing field.
+ filename_names=set(re.findall(r'(?:^|[_\-])('+COMPANY+r')(?=$|[_\-.])',Path(name).stem))
+ cover=[b for b in blocks if b.get('page',1)==1][:30]
+ compilers={m.group(1) for b in cover for m in re.finditer(r'^编制单位(?:\s*[:：]\s*|\s+)('+COMPANY+r')\s*$',str(b.get('text','')).strip())}
+ if not names and roles=={'bid'} and len(compilers)==1 and compilers==filename_names:
+  names.update(compilers)
  if not names and 'quote' in roles:
-  matches=re.findall(r'(?:^|[_\-])('+COMPANY+r')(?=$|[_\-.])',Path(name).stem)
-  if len(set(matches))==1:names.add(matches[0]);reasons.append('投标人来自文件名，请核对')
+  if len(filename_names)==1:names.update(filename_names);review.append('投标人来自文件名，请核对')
  role=next(iter(roles)) if len(roles)==1 else 'unconfirmed'
  bidder=next(iter(names)) if len(names)==1 else ''
  lot=next(iter(lots)) if len(lots)==1 else ''
  quote_basis='unit_price' if '单价' in headers and '合价' not in headers else 'line_total' if '合价' in headers and '单价' not in headers else ''
- if role=='unconfirmed':reasons.append('材料类型未识别或存在冲突')
- if role in ('bid','quote') and not bidder:reasons.append('投标人未识别或存在冲突')
- if role in ('bid','quote') and not lot:reasons.append('标段未识别或存在冲突')
- if role=='quote' and not quote_basis:reasons.append('报价口径未明确')
+ if role=='unconfirmed':review.append('材料类型未识别或存在冲突')
+ if role in ('bid','quote') and not bidder:review.append('投标人未识别或存在冲突')
+ if role in ('bid','quote') and not lot:review.append('标段未识别或存在冲突')
+ if role=='quote' and not quote_basis:review.append('报价口径未明确')
  ocr=any(b.get('method')=='ocr' for b in blocks)
- if ocr:reasons.append('OCR 自动识别结果需对照原件核验')
+ if ocr:review.append('OCR 自动识别结果需对照原件核验')
  if parsed.get('quality_flags'):
   labels={'legacy_doc_converted':'旧版 DOC 经系统转换，格式与内容需核对','docx_images_unchecked':'部分 Word 图片无法识别','docx_images_limit':'Word 图片超过10张，未全部识别','docx_headers_footers_unchecked':'Word 页眉页脚尚未覆盖','docx_other_parts_unchecked':'Word 脚注、尾注或批注尚未覆盖','docx_external_links_unchecked':'Word 外部链接未读取','docx_tracked_changes_unchecked':'Word 修订内容需核对','ocr_requires_review':'扫描文字待核验','image_quality_unverified':'图片清晰度待核验','mixed_pdf_image_unchecked':'PDF 中的图片尚未覆盖'}
-  reasons.append('解析存在覆盖限制：'+'、'.join(labels.get(x,x) for x in parsed['quality_flags']))
- return {'role':role,'bidder_id':bidder,'lot_id':lot,'quote_basis':quote_basis,'needs_review':any(x!='报价表明确表头' for x in reasons),'reasons':reasons,'basis':'文件名及解析字段' if any('文件名' in x for x in reasons) else '解析字段'}
+  review.append('解析存在覆盖限制：'+'、'.join(labels.get(x,x) for x in parsed['quality_flags']))
+ reasons.extend(review)
+ return {'role':role,'bidder_id':bidder,'lot_id':lot,'quote_basis':quote_basis,'needs_review':bool(review),'reasons':reasons,'basis':'文件名及解析字段' if any('文件名' in x for x in reasons) or not BIDDER.search('\n'.join(lines)) and bool(compilers) and bidder else '解析字段'}
 
 def apply_labels(case_id,file_id,name,parsed):
  import json
@@ -63,7 +84,7 @@ def apply_labels(case_id,file_id,name,parsed):
  if not current:raise LookupError('材料不存在')
  prior_result=json.loads(prior['result_json']) if prior else None
  existing_manual=current['role']!='unconfirmed' and (not prior_result or prior_result.get('applied_role')!=current['role'] or (current['bidder_id'] or '')!=prior_result.get('applied_bidder',''))
- if current['role']=='unconfirmed' and not (history and history['new_role']=='unconfirmed') and proposal['role']!='unconfirmed' and (proposal['role']=='tender_template' or proposal['bidder_id']):
+ if current['role']=='unconfirmed' and not (history and history['new_role']=='unconfirmed') and proposal['role']!='unconfirmed' and (proposal['role'] in ('tender_template','supplement','history') or proposal['bidder_id']):
   set_metadata(case_id,file_id,proposal['role'],proposal['bidder_id'],proposal['quote_basis'] or None)
   applied_role,applied_bidder=proposal['role'],proposal['bidder_id']
  else:
