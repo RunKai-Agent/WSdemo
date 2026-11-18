@@ -1,5 +1,5 @@
 """Bounded autonomous discovery, followed by the ordinary evidence/independent gates."""
-import json,os
+import json,os,re
 from backend.db import db
 from backend.material_analysis import store,jobs,index,semantic,adjudication
 from backend.agent.hypotheses import Hypothesis
@@ -7,7 +7,8 @@ from backend.agent.hypotheses import Hypothesis
 def search(cid,query='',offset=0):
  job=jobs.get(cid);sources=index.items(cid,job['revision'],'text')
  if query:
-  lexical=[x for x in sources if query in x['payload']['text'] or query in x['name']]
+  terms=[t.strip() for t in re.split(r'[,，;；\n、]+',query) if t.strip()]
+  lexical=[x for x in sources if any(t in x['payload']['text'] or t in x['name'] for t in terms)]
   lexical_ids={x['id'] for x in lexical}
   remaining=[x for x in sources if x['id'] not in lexical_ids]
   if remaining:
@@ -16,6 +17,51 @@ def search(cid,query='',offset=0):
   else:sources=lexical
  page=sources[offset:offset+10]
  return {'items':[{'source':s['id'],'file':s['name'],'file_id':s['file_id'],'bidder':s['bidder_id'],'text':s['payload']['text']} for s in page],'evidence_ids':[s['id'] for s in page],'total':len(sources),'next_offset':offset+10 if offset+10<len(sources) else None}
+
+# Rank business facts above cover text. A match here only selects excerpts for
+# discovery, never decides that a document contains a risk.
+DISCOVERY_TERMS=(
+ ('维持较高报价','不再另作降价','报价安排','协调报价','不用另行压价','配合投标'),
+ ('拟报','拟定报价','总价暂定','报价互通','未公开报价','报价复核'),
+ ('版本整理','清单测算底稿','签审流转','共同编制'),
+ ('协调支出','配合费用','协作费用','结算条件'),
+ ('实际付款','付款回单'),
+ ('开标金额','开标记录','报价合计','投标总价'),
+)
+
+def discovery_sources(sources,query,search_rows,fact_rows):
+ terms=[term.strip() for term in re.split(r'[,，;；\n、]+',query) if term.strip()]
+ by_section={}
+ for src in sources:
+  if src['role']!='supplement':continue
+  payload=src['payload'];text=payload['text']
+  topics=tuple(i for i,words in enumerate(DISCOVERY_TERMS) if any(word in text for word in words))
+  if not topics:continue
+  requested=any(term in src['name'] for term in terms)
+  numbers=len(re.findall(r'\d[\d,]*\.\d{2}',text))
+  # Prefer one solid excerpt per topic, allowing multiple topics per file.
+  row={'source':src['id'],'file':src['name'],'file_id':src['file_id'],'text':text}
+  for topic in topics:
+   matches=[i for i,word in enumerate(DISCOVERY_TERMS[topic]) if word in text]
+   score=(int(requested),-min(matches),len(matches),numbers,len(text))
+   if topic not in by_section or score>by_section[topic][0]:by_section[topic]=(score,row)
+ chosen={row['source']:row for _,row in by_section.values()}
+ # Include independently recorded amounts, when present in the text index.
+ amounts={value.replace(',','') for row in chosen.values() for value in re.findall(r'\d[\d,]*\.\d{2}',row['text'])}
+ corroboration=[]
+ if amounts:
+  for src in sources:
+   if src['role'] not in ('bid','quote'):continue
+   text=src['payload']['text']
+   values={value.replace(',','') for value in re.findall(r'\d[\d,]*\.\d{2}',text)}
+   if values&amounts:corroboration.append({'source':src['id'],'file':src['name'],'file_id':src['file_id'],'text':text})
+ files={row['file_id'] for row in chosen.values()}
+ for row in [*corroboration,*search_rows,*fact_rows]:
+  fid=row.get('file_id',row.get('file'))
+  if row['source'] in chosen or fid in files:continue
+  chosen[row['source']]=row;files.add(fid)
+  if len(chosen)>=8:break
+ return [{k:row[k] for k in ('source','file','text') if k in row} for row in chosen.values()]
 
 def explained_source_sets(publications, allowed):
  result=[]
@@ -67,13 +113,14 @@ def prepare(s):
    query=call_json(s['run_id'],guide,context);q=str(query.get('query',''))[:200]
    read=search(cid,q) if q else search(cid,'')
    relation_records=index.relations(cid,run['material_revision'],q) if q else {'items':[]}
-   # Prefer diverse sources over ten adjacent snippets of one attachment.
-   chosen=[];files=set()
-   for row in [*facts['items'],*read['items']]:
-    if row.get('file_id',row.get('file')) in files:continue
-    chosen.append({k:row[k] for k in ('source','file','text') if k in row});files.add(row.get('file_id',row.get('file')))
-    if len(chosen)>=8:break
+   chosen=discovery_sources(sources,q,read['items'],facts['items'])
    chosen.extend({k:r[k] for k in ('source','file','text')} for r in relation_records['items'][:2])
+   for task in tasks:
+    if task['task_kind']=='request' and re.search('报价|配合投标|协调投标',task['statement']):
+     refs=[r['source'] for r in discovery_sources(sources,task['statement'],[],[]) if store.verify(cid,r['source'])]
+     if refs:
+      task['evidence_ids']=list(dict.fromkeys([*task['evidence_ids'],*refs]))
+      all_ids.update(refs)
    allowed={r['source'] for r in chosen}
    response=call_json(s['run_id'],'依据已读材料提出至多2个未被已有任务覆盖的新假设。返回JSON {"hypotheses":[{"statement":"具体可验证的事实问题","evidence_ids":["已读来源ID"],"normal_explanations":["应排除的正常解释"]}]}。必须组合至少两份附件中的明确事实，只问已上传记录之间可核对的字段对应/冲突。禁止将工商股权、社保劳动关系、银行验真、合规或违法判断列成任务；不得为排除这些假设要求未提供的外部材料。相同编号只能核对编号记载，别名只核对声明对应，不能凭同名认定同一人。正常解释限当前材料里的主体、岗位、时间、标段或共同模板。找不到新问题时返回空数组。已读字段对应尚未经过任务核实，可以提出核对字段对应关系的假设；不需要先证明异常才提出。这里只提出待验证假设，不给结论。',{'phase':'planning','question':str(query.get('question',''))[:300],'sources':chosen,'existing_tasks':[h['statement'] for h in tasks][:10],'already_explained':[{'title':p['payload'].get('title'),'reason':p['payload'].get('reason'),'sources':[ref for ref in p['evidence_ids'] if ref in allowed]} for p in publications if p['state']=='explained'][:4]})
    discovery.update(checked=True,queries=[q])
