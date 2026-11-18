@@ -1,7 +1,14 @@
 /* Layout adapters for unchanged material and investigation cards. */
 .workspace-content .page-header .row { row-gap:16px; }
-.workspace-content .material-menu-panel { z-index:20; }
+.workspace-content .material-menu { display:block; position:relative; }
+.workspace-content .material-menu-panel {
+ position:absolute; z-index:20; top:calc(100% + 4px); left:0; right:auto;
+ width:210px; max-width:calc(100vw - 32px); margin:0;
+ background:var(--ws-surface); border:1px solid var(--ws-border);
+ border-radius:var(--ws-radius-sm); box-shadow:0 8px 24px #24374720;
+}
 @media (max-width:767px) {
+ .workspace-content .material-menu-panel { width:min(210px,calc(100vw - 180px)); }
  .workspace-content .page-header .row { flex-direction:column; align-items:stretch; }
  .workspace-content .page-header .row > * { width:100%; max-width:100%; flex:0 0 auto; }
  .workspace-content .page-header .col-auto { margin-left:0!important; display:flex; flex-wrap:wrap; gap:8px; }
