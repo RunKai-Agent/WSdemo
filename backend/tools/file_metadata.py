@@ -37,12 +37,15 @@ def compare_file_metadata(case_id,docs,revision=0):
   if not item:warnings.append(d['name']+': 元数据无法读取或原件校验失败');continue
   data.append(item)
  if len(data)<2:return ToolResult(status='needs_input',tool='compare_file_metadata',material_revision=revision,metrics={'files':data},warnings=warnings+['至少需要两份可读取元数据的投标文件'])
- candidates=[]
+ candidates=[];exclusions=[]
  for a,b in combinations(data,2):
   if not a['bidder_id'] or a['bidder_id']==b['bidder_id']:continue
   for field in ('author','last_modified_by','creator','producer'):
    x,y=a['fields'].get(field),b['fields'].get(field)
    if x and y and x['value'].strip() and x['value']==y['value']:
-    candidates.append({'field':field,'value':x['value'],'subjects':[a['bidder_id'],b['bidder_id']],'evidence_ids':[metadata_id(a,field),metadata_id(b,field)],'interpretation':'文件声明字段一致，可能来自模板或通用工具，不能认定共同制作'})
+    generic=field in ('creator','producer') or x['value'].strip().casefold() in {'anonymous','unknown','none','null','n/a','admin','administrator','user','用户','匿名','未知','作者','default','microsoft office user','windows user','python-openpyxl'}
+    item={'field':field,'support_only':True,'value':x['value'],'subjects':[a['bidder_id'],b['bidder_id']],'evidence_ids':[metadata_id(a,field),metadata_id(b,field)],'interpretation':'文件声明字段一致，仅作为辅助依据，不能单独认定共同制作'}
+    if generic:exclusions.append({**item,'reason':'匿名、默认值或通用生成工具一致，不构成风险线索'})
+    else:candidates.append(item)
  ids=sorted({eid for x in candidates for eid in x['evidence_ids']})
- return ToolResult(status='ok',tool='compare_file_metadata',material_revision=revision,metrics={'files':data},findings_candidates=candidates,evidence_ids=ids,coverage={'files':len(data)},warnings=warnings+['元数据可修改，需人工复核；IP和上传日志未接入'])
+ return ToolResult(status='ok',tool='compare_file_metadata',material_revision=revision,metrics={'files':data},findings_candidates=candidates,exclusions=exclusions,evidence_ids=ids,coverage={'files':len(data)},warnings=warnings+['文件声明属性可修改；具体作者一致也仅是辅助依据，需结合独立业务证据；IP和上传日志未接入'])

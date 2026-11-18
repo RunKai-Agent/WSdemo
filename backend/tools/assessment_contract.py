@@ -1,6 +1,6 @@
 """Business snapshot contract, deliberately independent from raw tool counts."""
 import hashlib,json
-VERSION='business-assessment-v2'
+VERSION='business-assessment-v3-metadata-support'
 RULES={
  'R01':('编制或办理主体重合',['身份','本次授权或实际办理行为','竞争范围']),
  'R02':('管理人员重合',['身份','拟派岗位','投标归属','标段']),
@@ -35,7 +35,7 @@ def observations(snapshot):
    oid=digest([snapshot['case_id'],group['tool'],group.get('inputs'),candidate])
    values.append({'id':oid,'rule_id':rule,'tool':group['tool'],'case_id':snapshot['case_id'],
     'material_revision':snapshot['material_revision'],'rule_version':VERSION,'candidate':candidate,
-    'subjects':subjects,'lot_id':lot,'evidence_ids':refs,'status':'needs_investigation','requirements':RULES[rule][1] if rule else ['实际主体与行为依据']})
+    'subjects':subjects,'lot_id':lot,'evidence_ids':refs,'status':'supporting_information' if candidate.get('support_only') else 'needs_investigation','requirements':RULES[rule][1] if rule else ['实际主体与行为依据']})
   for excluded in group.get('exclusions',[]):
    refs=references(excluded)+[excluded[k] for k in ('document','template') if isinstance(excluded.get(k),str)]
    values.append({'id':digest([snapshot['case_id'],group['tool'],'exclusion',excluded]),'rule_id':rule,'tool':group['tool'],'case_id':snapshot['case_id'],'material_revision':snapshot['material_revision'],'rule_version':VERSION,'candidate':excluded,'evidence_ids':sorted(set(refs)),'status':'explained' if excluded.get('document') and excluded.get('template') else 'excluded_from_calculation','reason':excluded.get('reason') or excluded.get('interpretation') or '可追溯的模板或计算排除记录','requirements':[]})

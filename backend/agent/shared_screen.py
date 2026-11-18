@@ -17,9 +17,11 @@ def current_screen(case_id, revision):
         return None
     from backend.agent.graph import verify_id
     hashes = {}
-    for group in result.get('results', []):
-        if any(not verify_id(case_id, eid, hashes) for eid in group.get('evidence_ids', [])):
-            raise ValueError('invalid_shared_evidence')
+    from backend.tools.source_verification import session as verification_session
+    with verification_session():
+        for group in result.get('results', []):
+            if any(not verify_id(case_id, eid, hashes) for eid in group.get('evidence_ids', [])):
+                raise ValueError('invalid_shared_evidence')
     return result
 
 

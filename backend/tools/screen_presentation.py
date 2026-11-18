@@ -27,6 +27,9 @@ def summarize(snapshot,lookup=None,reviews=None):
   if tool=='compare_documents' and status=='needs_input' and '至少需要两份' in warnings:add_task('bid_files','缺少两家可比较的投标文件',ids)
   if tool=='compare_documents' and status=='needs_input':
    if '请指定已确认的招标模板' in warnings:add_task('template','招标模板未指定，无法排除共同指定内容')
+   elif group.get('coverage',{}).get('missing_text_sides'):
+    labels={'a':'材料一','b':'材料二','templates':'招标模板'};sides=group['coverage']['missing_text_sides']
+    add_task('readable_text:'+','.join(sides),'、'.join(labels.get(s,s) for s in sides)+'没有可用的已解析正文，文本比对未执行',ids,'retry')
    elif '缺少可用文本' in warnings or '需要两份已解析材料' in warnings:add_task('readable_text','投标文件或招标模板缺少可用正文')
   if tool=='analyze_quote_pattern':
    exclusions=group.get('exclusions',[]);found_basis=False
@@ -53,6 +56,7 @@ def summarize(snapshot,lookup=None,reviews=None):
    if not found_basis and '报价口径未明确' in warnings:add_task('quote_basis','报价表未确认单价或合价',ids,'annotate')
    if status=='needs_input' and '至少需要两份' in warnings:add_task('quote_files','缺少两家可比较的报价表',ids)
    
+  if tool=='extract_and_link_entities' and status=='needs_input' and '结构化文本' in warnings:add_task('entity_text','投标文件正文未能读取，主体关联未执行',ids,'retry')
   if tool in ('screen_bid_handlers','screen_management_members') and status=='needs_input':
    role='办理人' if tool=='screen_bid_handlers' else '拟派管理人员'
    missing_people.add(role)

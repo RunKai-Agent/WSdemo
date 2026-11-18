@@ -320,7 +320,8 @@ def verify_id(case_id,eid,file_hashes=None):
  if eid.startswith('material:'):
   from backend.material_analysis.store import verify
   return verify(case_id,eid)
- with db() as c:
+ from backend.tools.source_verification import connection
+ with connection() as c:
   r=c.execute('SELECT e.*,f.sha,p.blocks_json,p.cells_json FROM evidence_records e JOIN files f ON f.id=e.file_id LEFT JOIN document_parses p ON p.file_id=f.id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
  if not r:
   if eid.startswith('screen:'):
@@ -343,13 +344,18 @@ def verify_id(case_id,eid,file_hashes=None):
   if file_hashes is not None:file_hashes[r['file_id']]=digest_file
  else:digest_file=file_hashes[r['file_id']]
  if digest_file!=r['sha']:return False
- if r['blocks_json']:
-  for b in json.loads(r['blocks_json']):
-   if b.get('text')==r['excerpt'] and b.get('page')==loc.get('page') and b.get('line')==loc.get('line'):return True
- if r['cells_json']:
-  for cell in json.loads(r['cells_json']):
-   if str(cell.get('raw',''))==r['excerpt'] and cell.get('sheet')==loc.get('sheet') and cell.get('address')==loc.get('address'):return True
- return False
+ # Full accepted PDFs can have thousands of rectangles. Build membership once
+ # per verification batch; keep the current parse JSON in the key so changes
+ # during that batch cannot reuse an older source index. Never cache a verdict.
+ key=('parse-membership',r['file_id'],r['blocks_json'],r['cells_json'])
+ def membership():
+  return ({(b.get('text'),b.get('page'),b.get('line')) for b in json.loads(r['blocks_json'] or '[]')},
+          {(str(cell.get('raw','')),cell.get('sheet'),cell.get('address')) for cell in json.loads(r['cells_json'] or '[]')})
+ if file_hashes is None:blocks,cells=membership()
+ else:
+  if key not in file_hashes:file_hashes[key]=membership()
+  blocks,cells=file_hashes[key]
+ return (r['excerpt'],loc.get('page'),loc.get('line')) in blocks or (r['excerpt'],loc.get('sheet'),loc.get('address')) in cells
 
 def final_node(s):
  from backend.agent.context import request_context,active_tasks

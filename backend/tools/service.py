@@ -64,9 +64,9 @@ def _load_case(case_id, file_ids=None):
    d['quote_reviews']=[dict(q) for q in c.execute('SELECT row_id,revision,status,payload_json FROM ocr_quote_reviews WHERE case_id=? AND file_id=? AND revision<=? AND revision=(SELECT MAX(q2.revision) FROM ocr_quote_reviews q2 WHERE q2.case_id=? AND q2.file_id=? AND q2.row_id=ocr_quote_reviews.row_id AND q2.revision<=?)',(case_id,r['id'],revision,case_id,r['id'],revision))]
    if r['blocks_json'] is not None and r['role'] in ('tender_template','bid','quote','history','supplement'):
     block_values=json.loads(r['blocks_json']);cell_values=json.loads(r['cells_json'])
-    d['parse_limit_exceeded']=len(block_values)>1000 or len(cell_values)>10000
-    if d['parse_limit_exceeded']:
-     d.pop('blocks_json',None);d.pop('cells_json',None);docs.append(d);continue
+    # Import limits bound file size/pages/cells. Never discard accepted parses
+    # based on PDF rectangle count: all tools and Agent share these sources.
+    d['parse_limit_exceeded']=False
     for b in block_values:
      loc={'page':b.get('page'),'bbox':b.get('bbox'),'line':b.get('line'),'method':b.get('method'),'quality_flags':b.get('quality_flags',[])}
      eid=_evidence(c,case_id,r['id'],loc,b.get('text',''))
@@ -155,7 +155,7 @@ def cached_result(tool,arguments,revision,context=None):
  functions={'compare_documents':compare_documents,'analyze_quote_pattern':compare_quotes,'extract_and_link_entities':extract_links,'screen_history':screen_history}
  from backend.tools.pricing import rule_config
  config=rule_config() if tool=='analyze_quote_pattern' else None
- key=hashlib.sha256(json.dumps([('p7-cache-v11-history-patterns' if tool=='screen_history' else 'p7-cache-v10-s9-exact-catalogs'),tool,config,arguments,context],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+ key=hashlib.sha256(json.dumps([('p7-cache-v11-history-patterns' if tool=='screen_history' else 'p7-cache-v12-full-parses'),tool,config,arguments,context],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
  with db() as c:row=c.execute('SELECT result_json FROM deterministic_cache WHERE cache_key=?',(key,)).fetchone()
  if row:
   result=ToolResult.model_validate(json.loads(row['result_json']));result.material_revision=revision;return result
@@ -168,7 +168,7 @@ def cached_result(tool,arguments,revision,context=None):
    c.execute('DELETE FROM deterministic_cache WHERE cache_key IN (SELECT cache_key FROM deterministic_cache ORDER BY rowid DESC LIMIT -1 OFFSET 200)')
  return result
 
-def confirmed_company_names(case_id):
+def confirmed_company_names(case_id,documents=None):
  from backend.agent.graph import verify_id
  with db() as c:rows=c.execute("SELECT n.bidder_id,n.name,n.evidence_id FROM confirmed_bidder_names n JOIN evidence_records e ON e.id=n.evidence_id JOIN document_metadata m ON m.file_id=e.file_id WHERE n.case_id=? AND m.role='bid' AND m.bidder_id=n.bidder_id ORDER BY n.revision",(case_id,)).fetchall()
  result={};hashes={}
@@ -178,6 +178,20 @@ def confirmed_company_names(case_id):
  for row in auto:
   if verify_id(case_id,row['evidence_id'],hashes) and (not row['label_evidence_id'] or verify_id(case_id,row['label_evidence_id'],hashes)) and not any(x['name']==row['name'] and x['evidence_id']==row['evidence_id'] for x in result.get(row['bidder_id'],[])):
    result.setdefault(row['bidder_id'],[]).append({'name':row['name'],'evidence_id':row['evidence_id'],'label_evidence_id':row['label_evidence_id'],'origin':'automatic'})
+ # Older uploads/manual role bindings may have no auto-name record. Recover
+ # only an exact, source-bound owner field, never infer identity from filename alone.
+ from backend.ingestion.auto_label import propose
+ for doc in documents if documents is not None else load_case(case_id)[1]:
+  owner=doc.get('bidder_id')
+  if doc.get('role')!='bid' or not owner or result.get(owner):continue
+  proposal=propose(doc['name'],{'blocks':doc['blocks'],'cells':doc['cells']})
+  if proposal['role']!='bid' or proposal['bidder_id']!=owner:continue
+  for block in doc['blocks']:
+   if block.get('location',{}).get('method')=='ocr':continue
+   text=block['text']
+   if any(x in text for x in ('业绩','联合体','采购人','招标人','分包','其他投标人')):continue
+   if re.fullmatch(r'(?:投标人名称|投标单位名称|投标单位|编制单位)\s*[:：]?\s*'+re.escape(owner),text.strip()) and verify_id(case_id,block['source'],hashes):
+    result[owner]=[{'name':owner,'evidence_id':block['source'],'origin':'automatic'}];break
  return result
 
 def confirmed_company_identifiers(case_id):
@@ -195,6 +209,10 @@ def confirmed_company_identifiers(case_id):
  return result
 
 def assemble_screen(case_id, text_results=None):
+ from .source_verification import session
+ with session():return _assemble_screen(case_id,text_results)
+
+def _assemble_screen(case_id, text_results=None):
  revision,docs=load_case(case_id);results=[];warnings=[]
  for doc in docs:
   if 'mixed_pdf_image_unchecked' in doc['quality_flags']:warnings.append(doc['name']+': 混合PDF的图片部分未识别，覆盖不完整')
@@ -228,7 +246,7 @@ def assemble_screen(case_id, text_results=None):
   ra,wa=quote_rows(a);rb,wb=quote_rows(b);counter=quote_counterevidence(case_id);ra=apply_quote_counterevidence(ra,counter);rb=apply_quote_counterevidence(rb,counter);r=cached_result('analyze_quote_pattern',[ra,rb],revision,context={'a':party(a),'b':party(b)});r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);results.append(r.model_dump())
  if any(d.get('kind') in ('.pdf','.xlsx','.docx') for d in bids):results.append(compare_file_metadata(case_id,bids,revision).model_dump())
  if bids:
-  names=confirmed_company_names(case_id)
+  names=confirmed_company_names(case_id,docs)
   company=inspect_company_mentions(bids,names,revision);company.evidence_ids=sorted({eid for f in company.findings_candidates+company.exclusions for eid in f.get('evidence_ids',[])})
   results.append(company.model_dump())
  if bids:
@@ -267,7 +285,7 @@ def assemble_screen(case_id, text_results=None):
  for kind in ('handler','management'):
   results.append(screen_people(records,kind,revision).model_dump())
  source_lots={item['source']:doc['lot_id'] for doc in verified_bids for item in doc['blocks']+doc['cells']}
- scoped_names={bidder:[{**item,'lot_id':source_lots.get(item['evidence_id'],'')} for item in items] for bidder,items in confirmed_company_names(case_id).items()}
+ scoped_names={bidder:[{**item,'lot_id':source_lots.get(item['evidence_id'],'')} for item in items] for bidder,items in confirmed_company_names(case_id,docs).items()}
  scoped_identifiers={bidder:[{**item,'lot_id':source_lots.get(item['evidence_id'],'')} for item in items] for bidder,items in confirmed_company_identifiers(case_id).items()}
  mixed=inspect_mixed_documents(verified_bids,scoped_names,revision,require_lot=True,identifiers=scoped_identifiers).model_dump()
  if any(item.get('origin')=='automatic' for items in scoped_names.values() for item in items):mixed['warnings'].append('部分主体名称来自自动提取，需核对原文')

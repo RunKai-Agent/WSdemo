@@ -5,7 +5,9 @@ from backend.s9 import checkpoints as cp
 from backend.s9.control import controlled,check
 from backend.s9.payloads import dumps_snapshot,loads_snapshot
 
-LEASE_SECONDS=5
+# Allow bounded JSON/checkpoint writes on a small cloud CPU; cooperative
+# cancellation/heartbeats still run every 50/500 ms and tokens fence late writes.
+LEASE_SECONDS=30
 _compute_lock=threading.RLock()
 _worker=None
 
@@ -21,7 +23,7 @@ def rules_key():
  from backend.tools.assessment_contract import VERSION as business_version
  from backend.tools.history_patterns import VERSION as history_version
  from backend.tools.s8_identity import VERSION as identity_version
- return digest([business_version,history_version,identity_version,'s9-jobs-v7-adaptive',normalization,fingerprints,exact,rule_config(),str(THRESHOLD)])
+ return digest([business_version,history_version,identity_version,'s9-jobs-v8-full-parses-metadata',normalization,fingerprints,exact,rule_config(),str(THRESHOLD)])
 
 def snapshot(c,case_id):
  if not c.execute('SELECT 1 FROM cases WHERE id=? AND NOT EXISTS (SELECT 1 FROM deleted_cases WHERE case_id=?)',(case_id,case_id)).fetchone():raise LookupError('项目不存在')
@@ -172,14 +174,16 @@ def publish(job,token,number,result):
  # Verify source hashes before publication, with one hash read per file.
  from backend.agent.graph import verify_id
  hashes={}
- for group in result['results']:
-  valid=True
-  for eid in group.get('evidence_ids',[]):
-   check()
-   if not verify_id(result['case_id'],eid,hashes):valid=False;break
-  if not valid:
-   group.update(status='error',metrics={},findings_candidates=[],exclusions=[],evidence_ids=[],evidence_summaries=[],coverage={'complete':False,'source_validation_failed':True})
-   group.setdefault('warnings',[]).append('原件或来源校验失败，本组候选未被采用，请核对材料后重跑')
+ from backend.tools.source_verification import session as verification_session
+ with verification_session():
+  for group in result['results']:
+   valid=True
+   for eid in group.get('evidence_ids',[]):
+    check()
+    if not verify_id(result['case_id'],eid,hashes):valid=False;break
+   if not valid:
+    group.update(status='error',metrics={},findings_candidates=[],exclusions=[],evidence_ids=[],evidence_summaries=[],coverage={'complete':False,'source_validation_failed':True})
+    group.setdefault('warnings',[]).append('原件或来源校验失败，本组候选未被采用，请核对材料后重跑')
  from backend.db.reviews import insert_snapshot,prepare_snapshot
  with db() as c:
   c.execute('BEGIN IMMEDIATE');row,_=check_transaction(c,job,token)

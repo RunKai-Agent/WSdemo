@@ -30,8 +30,16 @@ def pack_group(c,group):
  return group
 
 def closure(c,result):
- objects={}
+ from backend.s9.control import check
+ objects={};visited=set();steps=0
  def walk(value):
+  nonlocal steps
+  steps+=1
+  if steps%256==0:check()
+  if isinstance(value,(dict,list,tuple)):
+   identity=id(value)
+   if identity in visited:return
+   visited.add(identity)
   if isinstance(value,dict):
    if set(value)=={'$ref'}:
     key=value['$ref']

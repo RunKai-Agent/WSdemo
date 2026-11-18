@@ -155,14 +155,15 @@ def extract_people(documents):
  result=[]
  for document in documents:
   if not document.get('bidder_id'):continue
-  for block in document.get('blocks',[]):
+  from .labelled_fields import field_blocks
+  for block in field_blocks(document.get('blocks',[])):
    for match in ROLE_PATTERN.finditer(block.get('text','')):
     label,name=match.groups()
-    result.append({'case_id':document['case_id'],'lot_id':document.get('lot_id') or '','bidder_id':document['bidder_id'],'role':ROLE_LABELS[label],'original_role':label,'name':name,'subject_type':'person','source_id':block['source'],'source_quality':'ocr_unverified' if block.get('location',{}).get('method')=='ocr' else 'text_unverified','verification_status':'unverified'})
+    result.append({'case_id':document['case_id'],'lot_id':document.get('lot_id') or '','bidder_id':document['bidder_id'],'role':ROLE_LABELS[label],'original_role':label,'name':name,'subject_type':'person','source_id':block['source'],'additional_sources':block.get('_label_sources',[]),'source_quality':'ocr_unverified' if block.get('location',{}).get('method')=='ocr' else 'text_unverified','verification_status':'unverified'})
    for match in ORGANIZATION_PATTERN.finditer(block.get('text','')):
     label,name=match.groups();name=name.strip()
     if not any(name.endswith(x) for x in ('公司','事务所','机构','中心','合伙企业')):continue
-    result.append({'case_id':document['case_id'],'lot_id':document.get('lot_id') or '','bidder_id':document['bidder_id'],'role':'authorization_agent','original_role':label,'name':name,'subject_type':'organization','source_id':block['source'],'source_quality':'ocr_unverified' if block.get('location',{}).get('method')=='ocr' else 'text_unverified','verification_status':'unverified'})
+    result.append({'case_id':document['case_id'],'lot_id':document.get('lot_id') or '','bidder_id':document['bidder_id'],'role':'authorization_agent','original_role':label,'name':name,'subject_type':'organization','source_id':block['source'],'additional_sources':block.get('_label_sources',[]),'source_quality':'ocr_unverified' if block.get('location',{}).get('method')=='ocr' else 'text_unverified','verification_status':'unverified'})
   cells={(x.get('sheet'),x.get('row'),x.get('column')):x for x in document.get('cells',[])}
   for (sheet,row,column),header in cells.items():
    label=str(header.get('raw','')).strip().rstrip(':：')
