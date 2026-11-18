@@ -87,7 +87,12 @@ def documents(cid,refs):
  prepared=current(cid)
  if prepared is not None and all(r in prepared['docs'] for r in refs):return [dict(prepared['docs'][r]) for r in dict.fromkeys(refs)]
  from backend.tools.source_verification import session
- with session():return _documents(cid,refs)
+ with session():
+  if prepared is not None:
+   loaded=_documents(cid,[r for r in refs if r not in prepared['docs']])
+   prepared['docs'].update({d['ref']:d for d in loaded})
+   if all(r in prepared['docs'] for r in refs):return [dict(prepared['docs'][r]) for r in dict.fromkeys(refs)]
+  return _documents(cid,refs)
 
 def _documents(cid,refs):
  from backend.tools.source_verification import connection
@@ -251,7 +256,14 @@ def legacy_decision(cid,item,screen):
  from backend.material_analysis import index
  from backend.db import db
  detail=item.get('detail',{});refs=item.get('evidence_ids',[])
- fresh=assess(screen,lambda e:verify_id(cid,e,{})) if screen.get('results') else {'issues':[]}
+ from .batch import current
+ from backend.tools.source_verification import session
+ prepared=current(cid);cache=prepared.setdefault('assessments',{}) if prepared is not None else {}
+ assessment_key=screen.get('snapshot_key') or id(screen)
+ if assessment_key not in cache:
+  hashes={}
+  with session():cache[assessment_key]=assess(screen,lambda e:verify_id(cid,e,hashes)) if screen.get('results') else {'issues':[]}
+ fresh=cache[assessment_key]
  strong=next((i for i in fresh['issues'] if i['id']==detail.get('id') or set(i['evidence_ids'])==set(refs)),None)
  if strong:
   value=result('risk',strong['reason'],rule=strong['rule_id'],signature=strong['id'],criteria=strong.get('roles',[]))

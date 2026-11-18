@@ -16,6 +16,10 @@ def version(row,c):
  return out
 @router.get('/api/cases/{case_id}/findings')
 def case_findings(case_id:str,status:str='',subject:str=''):
+ from backend.tools.source_verification import session
+ with session():return _case_findings(case_id,status,subject)
+
+def _case_findings(case_id,status='',subject=''):
  with db() as c:
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
   if not rev:raise HTTPException(404,'项目不存在')

@@ -88,3 +88,13 @@ class BatchTests(unittest.TestCase):
   # An unreadable historic payload cannot break the current-key projection.
   with db() as c:c.execute("UPDATE material_publications SET payload_json='not-json' WHERE input_key='old'")
   self.assertEqual([r['id'] for r in store.current(self.cid,'new')],[current])
+ def test_legacy_findings_reuse_one_fresh_assessment_per_request(self):
+  from backend.tools import service,business_assessment
+  rev,refs,templates=self.seed();screen=service.screen_case(self.cid)
+  parents=[store.read_source(self.cid,ref)['payload']['parent'] for ref in refs]
+  item={'detail':{},'evidence_ids':parents,'kind':'inspect_company_mentions'}
+  with patch.object(business_assessment,'assess',wraps=business_assessment.assess) as assess:
+   with batch.session(self.cid,rev):
+    first=adjudication.legacy_decision(self.cid,item,screen)
+    second=adjudication.legacy_decision(self.cid,item,screen)
+   self.assertEqual(assess.call_count,1);self.assertEqual(first,second)
