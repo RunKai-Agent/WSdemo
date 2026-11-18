@@ -36,8 +36,16 @@ class ClosureTests(RiskTests):
   row=runs.run_row(rid);self.assertEqual(row['status'],'partial');self.assertEqual(row['error_code'],'investigation_limit');v=snapshot(row);self.assertTrue(v['published']);self.assertTrue(v['conclusions']);self.assertTrue(v['can_continue'])
  def test_service_failure_reason_is_user_facing(self):
   rid=self.completed();runs.update(rid,status='failed',error_code='model_connection_failed');v=snapshot(runs.run_row(rid));self.assertIn('无法连接',v['notice']);self.assertNotEqual(v['phase'],'completed')
+ def test_old_context_stop_resumes_same_run_without_new_budget(self):
+  rid=self.completed();budget.settle(budget.reserve(rid,30),{'input_tokens':30,'output_tokens':1})
+  runs.update(rid,status='recoverable',error_code='context_limit')
+  with patch('backend.api.agent.submit') as submit:
+   self.assertEqual(self.client.post('/api/runs/'+rid+'/resume',json={}).status_code,202)
+   submit.assert_called_once_with(rid,resume=None,recover=True)
+  self.assertEqual(runs.run_row(rid)['model_calls'],1)
+
  def test_context_limit_does_not_blindly_repeat_same_request(self):
-  rid=self.completed();runs.update(rid,status='recoverable',error_code='context_limit');v=snapshot(runs.run_row(rid));self.assertEqual(v['action'],'adjust');self.assertFalse(v['can_continue']);self.assertEqual(self.client.post('/api/runs/'+rid+'/resume',json={}).status_code,409)
+  rid=self.completed();runs.update(rid,status='recoverable',error_code='context_budget');v=snapshot(runs.run_row(rid));self.assertEqual(v['action'],'adjust');self.assertFalse(v['can_continue']);self.assertEqual(self.client.post('/api/runs/'+rid+'/resume',json={}).status_code,409)
   with patch('backend.api.agent.submit'):
    self.assertEqual(self.client.post(f'/api/cases/{self.cid}/runs',json={'focus':'核对付款方名称'}).status_code,409)
    response=self.client.post(f'/api/cases/{self.cid}/runs',json={'focus':'仅核对补充说明第一行的付款方名称'});self.assertEqual(response.status_code,202,response.text)

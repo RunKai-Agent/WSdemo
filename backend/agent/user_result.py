@@ -1,7 +1,7 @@
 """Versioned business projection; never forwards graph state or raw receipts."""
 import json,hashlib
 LABELS={'queued':'等待深度调查','running':'正在深度调查','completed':'深度调查完成','waiting_input':'需要补充材料','recoverable':'深度调查已暂停','failed':'本次深度调查未完成','cancelled':'本次深度调查已取消','partial':'仅完成部分深度调查'}
-ERRORS={'investigation_limit':'本轮深度调查已达到执行限额，已保存进度。继续时将开启新一轮额度，仅处理未完成事项。','context_limit':'当前材料片段过长，本项尚未完成。请缩小指定核查范围后重试。','screen_not_ready':'规则初筛尚未完成，请到调查工作台继续初筛后重试。','model_not_configured':'调查服务尚未配置，请联系管理员。','materials_changed':'材料已变化，以下结果属于上次材料版本。','rules_changed':'检查规则已更新，请依据当前材料重新核查。','service_restarted':'服务重启，已保留核查进度，可继续未完成项。'}
+ERRORS={'investigation_limit':'本轮深度调查已达到执行限额，已保存进度。继续时将开启新一轮额度，仅处理未完成事项。','context_limit':'此前的调查请求过长。继续调查将重新整理证据后重试，已有进度和用量保留。','screen_not_ready':'规则初筛尚未完成，请到调查工作台继续初筛后重试。','model_not_configured':'调查服务尚未配置，请联系管理员。','materials_changed':'材料已变化，以下结果属于上次材料版本。','rules_changed':'检查规则已更新，请依据当前材料重新核查。','service_restarted':'服务重启，已保留核查进度，可继续未完成项。'}
 ERRORS.update({'model_timeout':'调查服务响应超时，进度已保留，可继续重试。','model_connection_failed':'暂时无法连接调查服务，进度已保留。','model_authentication_failed':'调查服务配置验证失败，请联系管理员。','model_quota_exhausted':'调查服务商可用额度不足，请联系管理员处理后继续。','model_rate_limited':'调查服务暂时繁忙，进度已保留，请稍后继续。','invalid_model_output':'本次返回未形成有效结论，已有材料和进度保留。','model_output_truncated':'调查返回未完整结束，尚不能发布结论，请继续重试。','unsupported_claim_content':'结论引用未通过核验，尚未发布相应判断。','execution_failed':'深度调查发生异常，已有材料和有效结果保留。','unresolved_task':'部分调查事项尚未形成有效结论，可继续未完成事项。','context_budget':'单次材料内容过长，需要缩小调查范围后重新调查。'})
 
 TASK_LABELS={'supported':'疑点得到支持','explained':'已有合理解释','needs_materials':'需要补充材料','incomplete':'尚未完成','pending':'尚未完成','superseded':'历史结果','closed':'未形成风险线索'}

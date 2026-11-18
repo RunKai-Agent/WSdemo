@@ -408,9 +408,32 @@ def final_node(s):
   store.emit(s['run_id'],'model_output_repair',{'phase':'conclusion','errors':errors})
  review_map={};reviewed={}
  if any(o.get('status') in ('supported','explained') for o in outcomes):
-  cited={q['evidence_id'] for o in outcomes for q in o.get('facts',[])+o.get('normal_checks',[])}
+  from backend.agent.claim_validation import source_text
+  excerpts={}
+  allowed=set(s.get('evidence_ids',[]))|set(ctx['source_excerpts'])
+  for outcome in outcomes:
+   risk=outcome.get('risk') or {}
+   quotes=outcome.get('facts',[])+outcome.get('normal_checks',[])
+   for key in ('criteria','normal_checks'):
+    if isinstance(risk.get(key),list):quotes.extend(risk[key])
+   if isinstance(risk.get('anomaly'),dict):quotes.append(risk['anomaly'])
+   for quote in quotes:
+    if not isinstance(quote,dict):continue
+    eid=quote.get('evidence_id');literal=quote.get('quote')
+    if not isinstance(eid,str) or eid not in allowed or not isinstance(literal,str) or not literal:continue
+    if eid not in excerpts:excerpts[eid]=(source_text(r['case_id'],eid),[])
+    original,ranges=excerpts[eid]
+    start=original.find(literal)
+    if start>=0:ranges.append((max(0,start-100),min(len(original),start+len(literal)+100)))
+  review_sources={}
+  for eid,(original,ranges) in excerpts.items():
+   merged=[]
+   for start,end in sorted(set(ranges)):
+    if merged and start<=merged[-1][1]:merged[-1]=(merged[-1][0],max(end,merged[-1][1]))
+    else:merged.append((start,end))
+   if merged:review_sources[eid]='\n[不连续的原文片段]\n'.join(original[start:end] for start,end in merged)
   review_instruction='独立复核每个outcome：引文是否逐字存在、是否支持task.statement、是否回答正常解释、主体/岗位/项目/标段是否相符。uploaded_record_fact仅核对上传记录明示事实，不要求银行验真或违法认定；screen_review允许依据双方标题、项目字段解释一般重复，不凭缺少模板就否定普通项目信息。pending是调查前状态，不是拒绝证据。material_gap必须回答所缺字段是否存在。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"具体理由"}]}。风险研判还须独立返回risk_valid布尔值：确有具体异常及适用范围、逐项条件和正常解释反证时才能true；仅支持重复、语义相似或图像复用事实时为false，不要求用户排除所有可能的公共来源。不得以工具成功代替内容判断。'
-  review_context={'phase':'independent_review','tasks':[{k:h.get(k) for k in ('id','statement','scope','task_kind','normal_explanations')} for h in ctx['hypotheses']],'outcomes':outcomes,'sources':{eid:text for eid,text in ctx['source_excerpts'].items() if eid in cited},'source_roles':{eid:role for eid,role in ctx['source_roles'].items() if eid in cited}}
+  review_context={'phase':'independent_review','tasks':[{k:h.get(k) for k in ('id','statement','scope','task_kind','normal_explanations')} for h in ctx['hypotheses']],'outcomes':outcomes,'sources':review_sources,'source_roles':{eid:role for eid,role in ctx['source_roles'].items() if eid in review_sources}}
   if all(h.get('task_kind')=='request' for h in tasks):
    review_instruction='独立核对引文、主体及缺项。只判断上传事实。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"依据"}]}。'
    review_context['tasks']=[{k:h.get(k) for k in ('id','statement','scope')} for h in ctx['hypotheses']]

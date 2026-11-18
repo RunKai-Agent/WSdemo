@@ -28,14 +28,20 @@ def request_context(state,phase='evidence'):
  run=store.check_run(state['run_id']);tasks=active_tasks(state)
  requested=set(e for h in tasks for e in h.get('evidence_ids',[]))
  for event in state.get('tool_history',[]):requested.update(event.get('evidence_ids',[]))
- ids=sorted(requested)
+ # Put explicitly opened sources first, then the current hypothesis, then
+ # supplementary search material. All sources remain addressable by tools.
+ opened=list(dict.fromkeys(
+  ref for event in reversed(state.get('tool_history',[]))
+  for ref in event.get('evidence_ids',[]) if ref in state.get('read_ranges',{})
+ ))
+ ids=list(dict.fromkeys([*opened,*(ref for task in tasks for ref in task.get('evidence_ids',[])),*sorted(requested)]))
  # Corrections may be in newly uploaded supplements, outside the original task refs.
  if any(h.get('task_kind') in ('request','material_gap','material_analysis','discovery') for h in tasks):
   supplementary=[d['id'] for d in active_documents(state) if d['role']=='supplement']
   if supplementary:
    with db() as c:
     newer=[r[0] for r in c.execute('SELECT id FROM evidence_records WHERE case_id=? AND file_id IN ('+','.join('?' for _ in supplementary)+') ORDER BY rowid DESC',(run['case_id'],*supplementary))]
-   ids=list(dict.fromkeys(newer+ids))
+   ids=list(dict.fromkeys(ids+newer))
  screens=state.get('summary',[])
  if not screens and any(h.get('task_kind')=='material_gap' for h in tasks):
   files={fid for h in tasks for fid in h.get('inputs',{}).get('file_ids',[])}
@@ -57,36 +63,38 @@ def request_context(state,phase='evidence'):
   last['omitted_items']=omitted;last['read_more']='使用对应工具按offset继续读取，未展示部分不能作为已读事实'
   history=state.get('tool_history',[])
   if history:last['next_offset']=history[-1].get('offset',0)+3
- ctx={'hypotheses':[{k:h.get(k) for k in ('id','statement','scope','normal_explanations','unresolved','task_kind','inputs','prior_result','risk')} for h in tasks],
+ ctx={'hypotheses':[{k:h.get(k) for k in ('id','statement','scope','normal_explanations','unresolved','task_kind','prior_result')} for h in tasks],
       'materials':active_documents(state),'material_index':{'total':len(state.get('documents',[])),'query_tool':'list_evidence','by_role':{role:sum(d['role']==role for d in state.get('documents',[])) for role in sorted({d['role'] for d in state.get('documents',[])})}},'screen':[{k:x.get(k) for k in ('tool','status','inputs','count','general_count','metrics')} for x in screens],
       'actions':state.get('tool_history',[])[-6:],'last_result':last,
       'source_excerpts':{},'source_roles':{},'phase':phase,'source_pages':{},'evidence_ids_total':len(state.get('evidence_ids',[]))}
+ # Keep the reason for a prior finding without repeating its evidence catalog.
+ for projected,task in zip(ctx['hypotheses'],tasks):
+  if task.get('risk'):
+   projected['risk']={k:task['risk'][k] for k in ('rule_id','decision','reason') if k in task['risk']}
  if phase=='conclusion':
   for field in ('actions','last_result','materials','material_index'):ctx.pop(field,None)
- # UTF-8 bytes are a conservative upper bound for tokenized text. Leave space
- # for system instructions within the documented Qwen input capacity.
- capacity=10000 if phase=='planning' else 12000
- used=len(json.dumps(ctx,ensure_ascii=False).encode())
+ from backend.agent.budget import estimate_input
+ capacity=7500 if phase=='planning' else 9500
+ used=estimate_input(json.dumps(ctx,ensure_ascii=False))
+ addressable=set(state.get('evidence_ids',[]))|set(calculations)
  for eid in ids:
-  if eid not in state.get('evidence_ids',[]) and eid not in calculations:continue
+  if used+300>=capacity:break
+  if eid not in addressable:continue
   text=source_text(run['case_id'],eid)
-  ranges=state.get('read_ranges',{}).get(eid,[[0,1600]])
-  ranges=sorted(set((max(0,a),min(len(text),b)) for a,b in ranges)|{(0,min(1600,len(text)))})
-  merged=[]
-  for a,b in ranges:
-   if b<=a:continue
-   if merged and a<=merged[-1][1]:merged[-1][1]=max(merged[-1][1],b)
-   else:merged.append([a,b])
-  ranges=merged
-  covered=0
-  for a,b in ranges:
-   if a>covered:break
-   covered=max(covered,b)
-  page='\n[原文分页]\n'.join(text[a:b] for a,b in ranges)
-  if phase=='planning':page=page[:400]
-  needed=len(json.dumps({eid:page},ensure_ascii=False).encode())+256
+  # A tool page is persisted in the graph and its receipt. Re-send the
+  # latest relevant page rather than concatenating every page ever opened.
+  pages=state.get('read_ranges',{}).get(eid,[])
+  offset,end=pages[-1] if pages else (0,min(1600,len(text)))
+  offset=max(0,offset)
+  end=min(len(text),end)
+  if end<=offset:offset,end=0,min(1600,len(text))
+  if not end:continue
+  limit=400 if phase=='planning' else 1000
+  page=text[offset:min(end,offset+limit)]
+  needed=estimate_input(json.dumps({eid:page},ensure_ascii=False))-512+256
   if used+needed>capacity:continue
-  ctx['source_excerpts'][eid]=page;ctx['source_pages'][eid]={'offset':0,'next_offset':covered if covered<len(text) else None,'total_characters':len(text)};used+=needed
+  covered=offset+len(page)
+  ctx['source_excerpts'][eid]=page;ctx['source_pages'][eid]={'offset':offset,'next_offset':covered if covered<len(text) else None,'total_characters':len(text)};used+=needed
   with db() as c:r=c.execute('SELECT m.role,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,run['case_id'])).fetchone()
   if r:ctx['source_roles'][eid]=dict(r)
   elif eid.startswith('material:'):

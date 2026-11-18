@@ -6,6 +6,12 @@ OUTPUT_LIMIT=2000
 TOKEN_LIMIT=120000
 MODEL_LIMIT=20
 TOOL_LIMIT=40
+def estimate_input(text):
+ # Local estimate, not a provider tokenizer. Charge CJK at two tokens per
+ # character and other text at its UTF-8 byte size, plus message overhead.
+ cjk=sum(0x3400<=ord(char)<=0x9fff for char in text)
+ return len(text.encode('utf-8'))-cjk+512
+
 class BudgetStop(RuntimeError):pass
 
 def install(c):

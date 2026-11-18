@@ -72,7 +72,7 @@ def snapshot(run=None,case_id=None,tasks=None):
  notice=ERRORS.get(effective_error(run),'')
  if needs_recovery:notice='请继续深度调查，恢复未完成的结果发布。'
  resume=status in ('recoverable','waiting_input','cancelled','failed','partial') or needs_recovery or stale
- action='running' if active else 'adjust' if effective_error(run) in ('context_limit','context_budget') else 'resume' if resume else 'restart'
+ action='running' if active else 'adjust' if effective_error(run)=='context_budget' else 'resume' if resume else 'restart'
  mode='indeterminate' if active else 'none';percent=None
  if active and phase=='investigating' and total and completed<total:mode='determinate';percent=round(100*completed/total)
  if status=='completed' and published and not needs_recovery:mode='determinate';percent=100

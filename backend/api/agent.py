@@ -59,7 +59,10 @@ def start(case_id:str,body:InvestigationRequest|None=None):
    old=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='investigation_request' ORDER BY seq DESC LIMIT 1",(previous['id'],)).fetchone()
    focus=json.loads(old[0]) if old else {}
    from backend.agent.user_result import effective_error
-   if effective_error(dict(previous)) in ('context_limit','context_budget'):
+   error=effective_error(dict(previous))
+   if error=='context_limit' and focus.get('focus','')==body.focus:
+    raise HTTPException(409,'请继续当前调查，系统将重新整理证据并保留已有进度。')
+   if error in ('context_limit','context_budget'):
     if not body.focus.strip() or focus.get('focus','')==body.focus:raise HTTPException(409,'单次材料内容过长，请调整指定调查疑点以缩小范围后重新调查。')
     store.update(previous['id'],status='cancelled');store.emit(previous['id'],'scope_adjusted',{'reason':'用户指定新的调查范围，原结果与用量保留'})
    elif focus.get('focus','')==body.focus:raise HTTPException(409,'当前材料已有未完成的深度调查，请继续当前任务，保留原进度。')
@@ -98,7 +101,7 @@ def resume(run_id:str,body:Resume):
  resumable=row['status'] in ('waiting_input','recoverable','failed','cancelled') or state.get('needs_recovery') or row['status']=='completed' and state['stale'] or row['status']=='partial' and row['error_code'] in ('materials_changed','rules_changed','investigation_limit')
  if not resumable:raise HTTPException(409,'当前状态不可恢复')
  from backend.agent.user_result import effective_error
- if effective_error(row) in ('context_limit','context_budget'):raise HTTPException(409,'单次材料内容过长，不能直接重复同一请求。请调整指定调查疑点后重新调查。')
+ if effective_error(row)=='context_budget':raise HTTPException(409,'单次材料内容过长，不能直接重复同一请求。请调整指定调查疑点后重新调查。')
  if row['status']=='completed' and state['stale']:
   with db() as c:old=c.execute("SELECT payload FROM agent_events WHERE run_id=? AND type='investigation_request' ORDER BY seq DESC LIMIT 1",(run_id,)).fetchone()
   focus=json.loads(old[0]) if old else {};rid=store.create(row['case_id'],focus.get('focus',''))

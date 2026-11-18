@@ -45,10 +45,35 @@ class CompletionTests(AgentTests):
  def test_large_prompt_blocked_before_request_and_max_output_set(self):
   self.seed();rid=store.create(self.cid)
   with patch('backend.agent.model.ChatOpenAI') as model:
-   with self.assertRaisesRegex(budget.BudgetStop,'context_limit'):call_json(rid,'test',{'large':'x'*17000})
+   with self.assertRaisesRegex(budget.BudgetStop,'context_budget'):call_json(rid,'test',{'large':'x'*17000})
    model.return_value.invoke.assert_not_called()
    model.return_value.invoke.return_value=SimpleNamespace(content='{"ok":true}',usage_metadata={'input_tokens':20,'output_tokens':3},response_metadata={})
    self.assertTrue(call_json(rid,'test',{})['ok']);self.assertEqual(model.call_args.kwargs['max_tokens'],2000)
+ def test_compacts_catalog_without_losing_current_sources_or_recharging(self):
+  self.seed();rid=store.create(self.cid)
+  context={'phase':'planning','sources':[{'source':'a','text':'原文'}],'already_explained':[{'sources':['material:'+str(i).zfill(32) for i in range(5000)]}]}
+  with patch('backend.agent.model.ChatOpenAI') as model:
+   model.return_value.invoke.return_value=SimpleNamespace(content='{"ok":true}',usage_metadata={'input_tokens':30,'output_tokens':5},response_metadata={})
+   self.assertTrue(call_json(rid,'test',context)['ok'])
+   sent=json.loads(model.return_value.invoke.call_args.args[0][1].content)
+   self.assertEqual(sent['sources'],context['sources']);self.assertNotIn('already_explained',sent)
+   self.assertTrue(call_json(rid,'test',context)['ok'])
+   self.assertEqual(model.return_value.invoke.call_count,1)
+  self.assertEqual(store.run_row(rid)['input_tokens'],30)
+ def test_reviewed_catalog_checks_exact_pairs_not_entire_group(self):
+  from backend.material_analysis.investigation import explained_source_sets
+  row={'state':'explained','payload':{'comparison_catalog':{'version':'semantic-pairs-v1','sources':['a','b','c','d'],'pairs':[[0,1,.9],[2,3,.8]]}},'evidence_ids':['a','b','c','d']}
+  self.assertEqual(explained_source_sets([row],{'a','b','c'}),[{'a','b'}])
+  self.assertEqual(explained_source_sets([row],{'a','c'}),[])
+ def test_most_recent_evidence_page_is_sent_with_accurate_cursor(self):
+  self.seed();rid=store.create(self.cid);state={'run_id':rid,**graph.load_screen({'run_id':rid})};state.update(graph.select_task(state))
+  eid=state['hypotheses'][0]['evidence_ids'][0]
+  state.update(tool_history=[{'evidence_ids':[eid]}],read_ranges={eid:[[0,1600],[1600,3200]]})
+  text='甲'*1600+'乙'*1600+'丙'*100
+  with patch('backend.agent.context.source_text',return_value=text):ctx=request_context(state,phase='planning')
+  self.assertEqual(ctx['source_excerpts'][eid],'乙'*400)
+  self.assertEqual(ctx['source_pages'][eid]['next_offset'],2000)
+
  def test_finite_repair_even_with_distinct_invalid_responses(self):
   self.seed();rid=store.create(self.cid);s={'run_id':rid,**graph.load_screen({'run_id':rid})};s.update(graph.select_task(s))
   with patch.object(graph,'call_json',side_effect=[{'outcomes':[]},{'outcomes':[{'bogus':1}]}]) as model:
