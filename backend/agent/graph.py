@@ -15,7 +15,7 @@ from backend.agent.skills import load_skill
 from backend.agent.tools import Action,execute
 from backend.agent.model import call_json
 
-ENGINE_VERSION='agent-queue-v7-scoped-classification'
+ENGINE_VERSION='agent-queue-v10-quote-review'
 
 class InvestigationState(TypedDict,total=False):
  run_id:str
@@ -182,6 +182,8 @@ def plan(s):
     if str(exc)!='planning_limit':raise
     return {'action':Action(tool='finish',reason='保留剩余执行额度，进入已有依据的结论核对').model_dump()}
    candidate=Action.model_validate(data)
+   if candidate.tool=='inspect_material_source':
+    candidate=candidate.model_copy(update={'tool':'inspect_evidence','file_a':'','file_b':'','query':''})
    if candidate.tool=='inspect_evidence' and not candidate.evidence_id and candidate.file_a in {d['id'] for d in s['documents']}:
     candidate=candidate.model_copy(update={'tool':'list_evidence','file_b':''});store.emit(s['run_id'],'action_adjusted',{'tool':'list_evidence','reason':'先读取指定材料的证据目录，再定位原文'})
   except (ValidationError,json.JSONDecodeError):
@@ -194,7 +196,13 @@ def plan(s):
    candidate=candidate.model_copy(update={'file_a':pairs[0][0],'file_b':pairs[0][1]})
    store.emit(s['run_id'],'action_adjusted',{'tool':candidate.tool,'reason':'案件只有一组符合条件的材料，已按角色修正材料组合'})
   valid=candidate.tool in allowed
-  if candidate.tool=='inspect_evidence':valid=valid and candidate.evidence_id in set(s['evidence_ids'])|set(ctx.get('source_excerpts',{})) and not any(h.get('tool')=='inspect_evidence' and h.get('inputs',{}).get('evidence_id')==candidate.evidence_id and h.get('offset',0)==candidate.offset and h.get('query','')==candidate.query for h in s.get('tool_history',[]))
+  if candidate.tool=='inspect_evidence':
+   known=set(s['evidence_ids'])|set(ctx.get('source_excerpts',{}))
+   known.update(e for h in s.get('tool_history',[]) if h.get('status')=='ok' for e in h.get('evidence_ids',[]))
+   valid=valid and candidate.evidence_id in known and not any(
+    h.get('tool') in ('inspect_evidence','inspect_material_source')
+    and h.get('inputs',{}).get('evidence_id')==candidate.evidence_id
+    and h.get('offset',0)==candidate.offset for h in s.get('tool_history',[]))
   if candidate.tool in ('compare_documents','check_template_overlap'):valid=valid and [candidate.file_a,candidate.file_b] in bid_pairs
   if candidate.tool=='analyze_quote_pattern':valid=valid and [candidate.file_a,candidate.file_b] in quote_pairs
   if candidate.tool not in ('finish','request_materials') and any(h.get('tool')==candidate.tool and h.get('inputs')=={'file_a':candidate.file_a,'file_b':candidate.file_b,'evidence_id':candidate.evidence_id} and h.get('offset',0)==candidate.offset and h.get('query','')==candidate.query for h in s.get('tool_history',[])):valid=False
@@ -325,8 +333,8 @@ def verify_id(case_id,eid,file_hashes=None):
   r=c.execute('SELECT e.*,f.sha,p.blocks_json,p.cells_json FROM evidence_records e JOIN files f ON f.id=e.file_id LEFT JOIN document_parses p ON p.file_id=f.id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
  if not r:
   if eid.startswith('screen:'):
-   from backend.tools.calculation_sources import read
-   return read(case_id,eid) is not None
+   from backend.tools.calculation_sources import verify as verify_calculation
+   return verify_calculation(case_id,eid)
   if eid.startswith('annotation:'):
    from backend.tools.annotation_sources import read
    return read(case_id,eid) is not None
@@ -367,6 +375,11 @@ def final_node(s):
   from backend.tools.assessment_contract import RULES
   ctx['risk_requirements']={k:v[1] for k,v in RULES.items()}
   instruction+=' 本轮必须把材料事实和围串标风险分开：仅相似/复用、身份尾号或普通要求不能发布风险。先自主读取招标要求、相关附件和具体正常解释，不将这些常规动作交给用户。每项可增加risk对象：{decision:risk|explained|insufficient|needs_materials,rule_id:R01至R07,reason:具体异常,criteria:[{condition:风险条件原名,evidence_id:来源,quote:原文}],normal_checks:[{evidence_id:来源,quote:排除正常解释的原文}],anomaly:{evidence_id:来源,quote:具体异常原文},missing:[]}。criteria必须逐一回答risk_requirements对应条件。只支持相似事实时risk.decision=insufficient，不要求用户证明没有合法共同来源。仅在具体疑点缺少不可从现有材料取得的必要字段时列最小补材；不要把未提供可选材料当成缺项。status仍描述事实核实，risk独立描述风险判断。'
+ coordination_tasks=[h for h in tasks if h.get('inputs',{}).get('coordination')]
+ if coordination_tasks and len(coordination_tasks)==len(tasks):
+  ctx.pop('risk_requirements',None)
+  ctx['coordination_tasks']=[{'id':h['id'],'subjects':h['subjects'],'lot_id':h['lot_id']} for h in coordination_tasks]
+  instruction='''核对当前报价协调事项。返回 JSON {"outcomes":[{"hypothesis_id":"原ID","status":"supported|explained|needs_materials|incomplete","reason":"根据原文说明核对结果","facts":[{"evidence_id":"来源ID"}],"normal_checks":[{"evidence_id":"能支持或排除正常解释的来源ID"}],"remaining":[]}]}。从 source_excerpts 选择完整来源ID，无需抄写原文。supported 的 facts 至少包含具体报价或竞争角色安排的沟通、双方各自正式投标文件中的标段或报价、沟通日期和投标截止日期。核查公开招标要求、合法共同服务或开标后整理等是否能解释此安排，并填写 normal_checks，可引用核对过的私下往来原文。判断范围限于上传记录。付款和保证金并非本事项的必要条件，费用未实际支付也不能解释掉已记录的投标前安排。若材料显示正常解释则 explained 并引用相关原文；若证据确实缺少则列出具体缺项。'''
  seen_invalid=set()
  ctx['quotation_guidance']='计算记录与材料标注也是原文字符串；请直接复制其中连续字段（如metrics内部字段），不要截取字段后自行补上JSON花括号或重新组装对象。'
  while True:
@@ -376,6 +389,13 @@ def final_node(s):
   elif set(o.get('hypothesis_id') for o in outcomes if isinstance(o,dict))!={h['id'] for h in tasks}:errors.append('必须逐项返回当前hypothesis_id，不能遗漏或增加')
   else:
    for o in outcomes:
+    if not isinstance(o,dict):errors.append('outcomes中的每项须为对象');continue
+    if coordination_tasks and any(h['id']==o.get('hypothesis_id') for h in coordination_tasks):
+     for field in ('facts','normal_checks'):
+      if not isinstance(o.get(field),list):continue
+      o[field]=[{**q,'quote':ctx['source_excerpts'].get(q.get('evidence_id'),'')}
+                if isinstance(q,dict) and isinstance(q.get('evidence_id'),str) and 'quote' not in q else q
+                for q in o[field]]
     try:Outcome.model_validate(o)
     except ValidationError as exc:
      errors.extend('字段'+'.'.join(map(str,e['loc']))+'：'+e['msg'] for e in exc.errors(include_input=False));continue
@@ -438,6 +458,9 @@ def final_node(s):
    review_instruction='独立核对引文、主体及缺项。只判断上传事实。返回JSON {"reviews":[{"hypothesis_id":"ID","valid":true,"remaining":[],"reason":"依据"}]}。'
    review_context['tasks']=[{k:h.get(k) for k in ('id','statement','scope')} for h in ctx['hypotheses']]
    review_context.pop('source_roles',None)
+  if coordination_tasks:
+   review_context['coordination_tasks']=ctx['coordination_tasks']
+   review_instruction+=' 对报价协调任务，在对应 reviews 元素内另给 risk_valid。投标前双方沟通确实涉及安排竞争角色或报价，且与两家同项目同标段的正式投标相符，并核查了公开招标要求或合法共同服务等解释时，risk_valid=true。记录中仅有计划、付款未确认等情况应如实说明；是否付款不是报价协调的必要条件。'
   review=call_json(s['run_id'],review_instruction,review_context)
   reviewed={v.get('hypothesis_id'):v for v in review.get('reviews',[])}
   review_map={k:v.get('valid') is True for k,v in reviewed.items()}
@@ -466,6 +489,11 @@ def final_node(s):
   from backend.material_analysis.adjudication import model_gate
   for h in completed:
    out=next(o for o in outcomes if o['hypothesis_id']==h['id']);h['risk']=model_gate(r['case_id'],h,out,reviewed.get(h['id'],{}))
+   if h.get('inputs',{}).get('coordination'):
+    decision=h['risk']
+    if decision['decision']=='risk':h.update(status='supported',unresolved=[],stop_reason=decision['reason'],support=decision['evidence_ids'])
+    elif decision['decision']=='needs_materials':h.update(status='needs_materials',unresolved=decision['missing'],stop_reason=decision['reason'],support=decision['evidence_ids'])
+    elif decision['decision']=='incomplete':h.update(status='incomplete',unresolved=['核实报价往来与正式投标材料的对应关系。'],stop_reason=decision['reason'],support=decision['evidence_ids'])
    if h.get('task_kind') in ('material_analysis','discovery') and h['risk']['decision']=='insufficient' and h['status']!='incomplete':h.update(status='closed',unresolved=[],stop_reason='已完成对应核对，未取得足以发布围串标风险的具体异常依据。')
  updates={h['id']:h for h in completed};merged=[updates.get(h['id'],h) for h in s['hypotheses']]
  store.save_tasks(s['run_id'],merged)
@@ -490,6 +518,26 @@ def select_task(s):
  elif current.get('task_kind')!='screen_review':summary=[]
  store.emit(s['run_id'],'task_started',{'task_id':current['id'],'statement':current['statement'],'completed':sum(h['status'] in ('supported','explained','closed') for h in tasks),'total':len(tasks)})
  return {'active_ids':[current['id']],'summary':summary,'tool_history':[],'tool_summary':{},'steps':0,'counter_done':False,'counter_done_keys':[],'counter_evidence':[],'counter_failed':False,'queue_complete':False,'read_ranges':{}}
+
+
+def route_selected(s):
+ from backend.agent.context import active_tasks
+ from backend.agent.quote_review import applies
+ if s.get('queue_complete'):return 'finish_queue'
+ task=active_tasks(s)[0]
+ return 'quote_review' if applies(task) else 'plan'
+
+
+def review_quotation(s):
+ from backend.agent.context import active_tasks
+ from backend.agent.quote_review import complete
+ run=store.check_run(s['run_id']);current=active_tasks(s)[0]
+ updated=complete(run,current,call_json)
+ tasks=[updated if h['id']==updated['id'] else h for h in s['hypotheses']]
+ store.save_tasks(s['run_id'],tasks)
+ store.emit(s['run_id'],'task_completed',{'task_id':updated['id'],'status':updated['status'],
+  'reason':updated['stop_reason'],'completed':sum(h['status'] in ('supported','explained','closed') for h in tasks),'total':len(tasks)})
+ return {'hypotheses':tasks}
 
 
 def finish_queue(s):
@@ -524,10 +572,10 @@ def partial_node(s):
 
 def build_graph(saver):
  g=StateGraph(InvestigationState)
- nodes={'screen':load_screen,'explore':explore_materials,'select':select_task,'plan':plan,'execute':tool_node,'wait':wait_node,'counter':counter_plan,'counter_execute':counter_execute,'counter_next':counter_next,'final':final_node,'partial':partial_node,'finish_queue':finish_queue,'case_wait':case_wait,'rule_only':rule_only}
+ nodes={'screen':load_screen,'explore':explore_materials,'select':select_task,'quote_review':review_quotation,'plan':plan,'execute':tool_node,'wait':wait_node,'counter':counter_plan,'counter_execute':counter_execute,'counter_next':counter_next,'final':final_node,'partial':partial_node,'finish_queue':finish_queue,'case_wait':case_wait,'rule_only':rule_only}
  for name,func in nodes.items():g.add_node(name,func)
  g.add_edge(START,'screen');g.add_conditional_edges('screen',route_screen,{'select':'select','rule_only':'rule_only','explore':'explore'});g.add_conditional_edges('explore',route_ready,{'select':'select','rule_only':'rule_only'});g.add_edge('rule_only',END)
- g.add_conditional_edges('select',lambda s:'finish_queue' if s.get('queue_complete') else 'plan',{'finish_queue':'finish_queue','plan':'plan'})
+ g.add_conditional_edges('select',route_selected,{'finish_queue':'finish_queue','quote_review':'quote_review','plan':'plan'});g.add_edge('quote_review','select')
  g.add_conditional_edges('plan',route_plan,{'wait':'wait','counter':'counter','execute':'execute'});g.add_edge('wait','select')
  g.add_conditional_edges('execute',route_after_tool,{'plan':'plan','counter':'counter','partial':'partial'})
  g.add_conditional_edges('counter',route_counter,{'final':'final','counter_execute':'counter_execute'})
@@ -546,7 +594,15 @@ def run_graph(run_id,resume=None,recover=False):
     # Rebuild against current screening instead of replaying incompatible old
     # queue/context. The existing usage/budget stays on this same run.
     store.emit(run_id,'engine_updated',{'previous_engine':snapshot.values.get('agent_engine_version'),'previous_screen':json.loads(row.get('screen_json') or '{}'),'previous_final':json.loads(row.get('final_json') or '{}')})
-    refreshed=load_screen({'run_id':run_id});ids={h['id'] for h in refreshed['hypotheses']}
+    refreshed=load_screen({'run_id':run_id})
+    if snapshot.values.get('agent_engine_version')=='agent-queue-v9-coordination-scope':
+     old_screen=json.loads(row.get('screen_json') or '{}')
+     current_screen=json.loads(store.run_row(run_id).get('screen_json') or '{}')
+     if old_screen.get('snapshot_key') and old_screen['snapshot_key']==current_screen.get('snapshot_key'):
+      completed={h['id']:h for h in snapshot.values.get('hypotheses',[]) if h['status'] in ('supported','explained','closed')}
+      refreshed['hypotheses']=[completed.pop(h['id'],h) for h in refreshed['hypotheses']]
+      refreshed['hypotheses'].extend(h for h in completed.values() if h.get('task_kind') in ('discovery','material_analysis'))
+    ids={h['id'] for h in refreshed['hypotheses']}
     historical=[{**h,'status':'superseded','stop_reason':'已按当前材料和规则重新整理，原调查记录保留。'} for h in snapshot.values.get('hypotheses',[]) if h['id'] not in ids]
     store.save_tasks(run_id,historical)
     graph.update_state(config,{'run_id':run_id,**refreshed,'active_ids':[],'queue_complete':False,'queue_waiting':False},as_node='screen');snapshot=graph.get_state(config)

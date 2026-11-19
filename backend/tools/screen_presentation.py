@@ -1,4 +1,5 @@
 """Operator summaries: execution completion is independent of findings and coverage."""
+from decimal import Decimal
 from backend.tools.assessment_contract import digest
 VERSION='screen-summary-v2-cover-classification'
 TOOL_NAMES={'compare_documents':'文本比对','analyze_quote_pattern':'报价比较','screen_bid_handlers':'办理人检查','screen_management_members':'管理人员检查','inspect_mixed_documents':'主体字段检查','screen_history':'历史记录检查'}
@@ -91,7 +92,7 @@ def summarize(snapshot,lookup=None,reviews=None):
   if obs.get('id') in promoted or obs.get('status')!='needs_investigation' or obs.get('investigation_status') in ('explained','supported'):continue
   record=next((r for r in text_records if r['id']==obs.get('id')),None)
   if record and record['category']!='clue':continue
-  candidate=obs.get('candidate',{});tool=obs.get('tool');subjects=obs.get('subjects',candidate.get('subjects',[]));title=''
+  candidate=obs.get('candidate',{});tool=obs.get('tool');subjects=obs.get('subjects',candidate.get('subjects',[]));title='';quote_detail={}
   if tool in ('screen_management_members','screen_bid_handlers') and candidate.get('relation')=='name_match_needs_review':
    names=sorted(set(filter(None,candidate.get('subject_names',[]))))
    if names:title='、'.join(subjects)+'：人员姓名均为'+ '、'.join(names)+'，身份尚未核对'
@@ -103,12 +104,34 @@ def summarize(snapshot,lookup=None,reviews=None):
    title=f"{candidate.get('owner_bidder_id','投标材料')}的{candidate['field']}出现{candidate.get('mentioned_bidder_id','另一投标人')}信息"
   elif tool=='analyze_quote_pattern' and candidate.get('patterns'):
    title='、'.join(subjects)+'：报价呈'+ '、'.join(candidate['patterns'])
+   if record:
+    metrics=snapshot['results'][record['group_index']].get('metrics',{})
+    for pattern,flag in (('固定比例','ratio_match'),('固定差额','difference_match'),('重复报价','repeat_match'),('线性关系','linear_match')):
+     if pattern not in candidate['patterns']:continue
+     items=candidate.get('items',[])
+     matches=[r for r in items if r.get(flag)]
+     if not matches:continue
+     detail=''
+     if pattern=='固定比例' and metrics.get('ratio_median') is not None:
+      detail=f'，报价比值约 {Decimal(metrics["ratio_median"]):.6g} 倍'
+     if pattern=='固定差额' and metrics.get('difference_median') is not None:
+      currencies={row.get('currency') for row in matches}
+      if len(currencies)==1:
+       currency=next(iter(currencies)) or ''
+       unit='元' if currency=='CNY' else currency
+       detail=f'，价差约 {abs(Decimal(metrics["difference_median"])):.2f} {unit}'.rstrip()
+     quote_detail={'reason':f'{len(items)} 项可比报价中，{len(matches)} 项呈{pattern}{detail}。',
+      'next_check':'核对这一规律能否由招标统一计价、公开价格或舍入规则解释。',
+      'preview_evidence_ids':list(dict.fromkeys(r[k] for r in matches[:3] for k in ('a_source','b_source') if r.get(k)))}
+     break
+
   elif candidate.get('pattern')=='repeated_award_rotation':title='、'.join(subjects)+'：在可比历史项目中重复轮流中标'
   if not title and tool!='compare_documents' and record:title=record['summary']
   if title:
    key=digest([tool,title,obs.get('lot_id')]);v=clues.setdefault(key,{'id':key,'summary':title,'evidence_ids':[]})
    v['evidence_ids']=sorted(set(v['evidence_ids']+obs.get('evidence_ids',[])))
    if record:v.update(group_index=record['group_index'],candidate_index=record['candidate_index'])
+   v.update(quote_detail)
  for r in text_records:
   if r['category']=='clue' and r['tool']=='compare_documents':clues[r['id']]={'id':r['id'],'summary':'、'.join(filter(None,r['subjects']))+'：'+r['summary'],'evidence_ids':r['evidence_ids'],'group_index':r['group_index'],'candidate_index':r['candidate_index']}
  return {'candidate_records':text_records,'text_records':[r for r in text_records if r['tool']=='compare_documents'],'general_count':sum(r['category']=='general' for r in text_records),'person_tasks':person_tasks,'version':VERSION,'execution_state':'completed','execution_label':'规则初筛已完成',

@@ -1,7 +1,7 @@
 """Bounded autonomous discovery, followed by the ordinary evidence/independent gates."""
 import json,os,re
 from backend.db import db
-from backend.material_analysis import store,jobs,index,semantic,adjudication
+from backend.material_analysis import store,jobs,index,semantic,adjudication,coordination
 from backend.agent.hypotheses import Hypothesis
 
 def search(cid,query='',offset=0):
@@ -78,6 +78,17 @@ def explained_source_sets(publications, allowed):
    if evidence and evidence<=allowed:result.append(evidence)
  return result
 
+def grouped_coordination(refs, statement, tasks):
+ for task in tasks:
+  if not task['inputs'].get('coordination') or not set(refs).intersection(task['evidence_ids']):
+   continue
+  if re.search(r'投标前.{0,18}(?:报价|安排|沟通)|配合投标|协调投标|报价.{0,8}(?:安排|协调)|两家版本',statement):
+   return True
+  if all(name in statement for name in task['subjects']) and '报价' in statement and re.search(r'审批|形成时间|拟报|往来',statement):
+   return True
+ return False
+
+
 def prepare(s):
  from backend.agent import store as runs
  from backend.agent.model import call_json
@@ -90,6 +101,17 @@ def prepare(s):
  for row in publications:
   all_ids.update(row['evidence_ids'])
   judgment=adjudication.row_decision(cid,row)
+  candidate=row['payload'].get('coordination')
+  if candidate:
+   if judgment['decision'] in ('risk','explained') or row['reviews'] and row['reviews'][-1]['decision']=='excluded':continue
+   stable=row['stable_key']
+   if any(h['id']=='material-task:'+stable for h in tasks):continue
+   tasks.append(Hypothesis(id='material-task:'+stable,observation_id=stable,case_id=cid,
+    statement=coordination.QUESTION,task_kind='discovery',subjects=candidate['subjects'],lot_id=candidate['lot_id'],
+    evidence_ids=candidate['evidence_ids'],normal_explanations=coordination.NORMAL,unresolved=candidate['missing'],
+    material_revision=run['material_revision'],rule_version=key,
+    inputs={'publication':stable,'coordination':True}).model_dump())
+   continue
   if not adjudication.needs_investigation(cid,row,judgment) or row['state'] in ('supported','fact_supported'):continue
   if any(h['id']=='material-task:'+row['stable_key'] for h in tasks):continue
   p=row['payload'];tasks.append(Hypothesis(id='material-task:'+row['stable_key'],observation_id=row['stable_key'],case_id=cid,statement='自动判断具体异常及正常解释：'+p['title']+'；'+p['reason'],scope='business_anomaly',task_kind='material_analysis',evidence_ids=row['evidence_ids'],normal_explanations=['招标模板或公共要求','合法供应商、代理、联合体或历史引用','只能支持材料对应事实，不能据此判断共同编制'],unresolved=['自动核对已提供材料；只有具体异常成立才发布风险'],material_revision=run['material_revision'],rule_version=key,inputs={'publication':row['stable_key']},risk=judgment).model_dump())
@@ -140,7 +162,7 @@ def prepare(s):
     signature=frozenset(refs)
     if signature in seen_sources:continue
     seen_sources.add(signature)
-    if not statement or any(statement==t['statement'] for t in tasks):continue
+    if not statement or any(statement==t['statement'] for t in tasks) or grouped_coordination(refs,statement,tasks):continue
     normal=[str(v)[:200] for v in h.get('normal_explanations',[])[:4]] or ['同名异人、历史职责或合法共同来源']
     stable=store.digest(['discovery',statement,sorted(store.source_signature(cid,e) for e in refs)])[:32]
     p={'title':statement,'reason':'Agent组合已读附件提出，尚需核实原文、对象归属及正常解释。','limitations':['该条是待核查假设，尚未形成支持结论。']}
@@ -155,7 +177,7 @@ def prepare(s):
 
 def publish_results(run,tasks):
  job=jobs.get(run['case_id'])
- if not job.get('input_key'):return
+ if not job.get('input_key') or job.get('stale') or job.get('revision')!=run['material_revision']:return
  current={r['stable_key']:r for r in store.current(run['case_id'],job['input_key'])}
  for h in tasks:
   stable=h.get('inputs',{}).get('publication');row=current.get(stable)

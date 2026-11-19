@@ -17,7 +17,7 @@ def publish(run,screen,hypotheses,status):
   issue=next((i for i in assessment['issues'] if obs['id'] in i['observation_ids']),None)
   if issue:
    issue['investigation_status']=h['status'];issue['counterevidence_ids']=h['counterevidence']
-  elif h['status']=='supported' and obs.get('rule_id') and (not __import__('backend.material_analysis.jobs',fromlist=['enabled']).enabled() or h.get('risk',{}).get('decision')=='risk'):
+  elif h['status']=='supported' and obs.get('rule_id') and not (h.get('tool')=='analyze_quote_pattern' and h.get('scope')=='uploaded_record_fact') and (not __import__('backend.material_analysis.jobs',fromlist=['enabled']).enabled() or h.get('risk',{}).get('decision')=='risk'):
    c=obs['candidate'];iid=digest(['investigated',run['case_id'],obs['id']])
    assessment['issues'].append({'id':iid,'case_id':run['case_id'],'lot_id':h['lot_id'],'comparison_scope':h.get('comparison_scope',{}),'rule_id':obs['rule_id'],'rule_version':assessment['version'],'title':TITLES[obs['rule_id']],'subjects':h['subjects'],'roles':c.get('roles',[]),'evidence_ids':h['support'],'counterevidence_ids':h['counterevidence'],'observation_ids':[obs['id']],'status':'supported_for_review','investigation_status':'supported','reason':h['stop_reason'],'material_revision':run['material_revision']})
  assessment['issue_count']=sum(i.get('investigation_status')!='explained' for i in assessment['issues'])

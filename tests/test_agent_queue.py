@@ -97,3 +97,27 @@ class QueueTests(AgentTests):
   with patch.object(graph,'call_json',side_effect=[output,{'reviews':[{'hypothesis_id':task['id'],'valid':True,'remaining':[]}]}]) as call:
    result=graph.final_node(state)
   self.assertEqual(call.call_count,2);review=call.call_args.args[2]['outcomes'][0];self.assertEqual([q['quote'] for q in review['facts']],[lines[0],lines[-1]]);self.assertEqual(next(h for h in result['hypotheses'] if h['id']==task['id'])['status'],'explained')
+
+ def test_material_source_alias_can_read_an_existing_document_evidence(self):
+  _,_,eid=self.seed();rid=store.create(self.cid);graph.load_screen({'run_id':rid})
+  from backend.agent.tools import Action, execute
+  from backend.material_analysis.store import install
+  install()
+  source=execute(rid,Action(tool='inspect_material_source',evidence_id=eid))
+  self.assertEqual(source['status'],'ok',source)
+  self.assertEqual(source['evidence']['id'],eid)
+  self.assertTrue(source['evidence']['excerpt'])
+  invalid=execute(rid,Action(tool='inspect_material_source',evidence_id='material:not-found'))
+  self.assertEqual(invalid['status'],'error')
+  self.assertFalse(invalid.get('evidence_ids'))
+
+ def test_planner_rejects_repeat_read_even_if_alias_changes(self):
+  _,_,eid=self.seed();rid=store.create(self.cid);state={'run_id':rid,**graph.load_screen({'run_id':rid})}
+  state.update(graph.select_task(state))
+  state['tool_history']=[{'tool':'inspect_evidence','status':'ok','offset':0,'evidence_ids':[eid],'inputs':{'evidence_id':eid}}]
+  with patch.object(graph,'call_json',side_effect=[
+   {'tool':'inspect_material_source','evidence_id':eid},
+   {'tool':'finish','reason':'使用已核验的原文'},
+  ]) as model:
+   self.assertEqual(graph.plan(state)['action']['tool'],'finish')
+   self.assertEqual(model.call_count,2)

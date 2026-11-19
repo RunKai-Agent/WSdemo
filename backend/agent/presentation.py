@@ -5,7 +5,7 @@ from backend.material_analysis.presentation import prose
 TERMINAL=('completed','failed','cancelled','partial','recoverable','waiting_input')
 PHASES={'queued':'等待开始','preparing':'正在整理材料','investigating':'正在核对疑点与原文','concluding':'正在形成调查结论','reviewing':'正在复核判断依据','publishing':'正在保存调查结论','completed':'深度调查已完成','failed':'深度调查未完成','partial':'仅完成部分调查','cancelled':'深度调查已取消','recoverable':'深度调查已暂停','waiting_input':'等待补充材料'}
 
-def snapshot(run=None,case_id=None,tasks=None):
+def snapshot(run=None,case_id=None,tasks=None,screening_risks=None,*,include_conclusions=True):
  from backend.agent.graph import ENGINE_VERSION
  from backend.s9.jobs import rules_key
  if run is None:
@@ -46,17 +46,27 @@ def snapshot(run=None,case_id=None,tasks=None):
  if historical and not active:label='上次'+label
  hashes={}
  reasons={'supported':'已核实的材料事实','explained':'已有合理解释','closed':'未形成风险线索','needs_materials':'需要补充材料','incomplete':'尚未核实'};conclusions=[]
- if published:
+ if published and include_conclusions:
+  if screening_risks is None:
+   from backend.material_analysis.store import screening_risk_keys
+   screening_risks=screening_risk_keys(cid,run['material_revision'])
+  shown_risks=set()
   for h in tasks:
    if h.get('status') not in reasons:continue
    # Risks have their own evidence-bound canonical publication; avoid duplicates.
    if not historical and h.get('status')=='closed' and h.get('task_kind') in ('material_analysis','discovery'):continue
-   if not historical and h.get('risk',{}).get('decision')=='risk':continue
+   risk=h.get('risk',{})
+   decision=risk.get('decision')
+   confirmed_initial_risk=not historical and decision=='risk' and risk.get('fact_key') in screening_risks
+   if confirmed_initial_risk:
+    if h['status']!='supported' or risk['fact_key'] in shown_risks:continue
+    shown_risks.add(risk['fact_key'])
+   elif not historical and (decision=='risk' or decision=='needs_materials' and h.get('inputs',{}).get('coordination')):continue
    refs=list(dict.fromkeys(h.get('support',[])+h.get('counterevidence',[])))
    from backend.agent.graph import verify_id
    valid=all(verify_id(cid,e,hashes) for e in refs)
-   conclusions.append({'title':prose(h.get('statement','调查事项')),'reason':prose(h.get('stop_reason','该项尚未形成完整结论。')),'label':reasons[h['status']],'status':h['status'],'task_kind':h.get('task_kind'),'evidence_ids':refs if valid else [],'source_valid':valid,'remaining':[prose(v) for v in h.get('unresolved',[])]})
- if published and not tasks:
+   conclusions.append({'title':prose(h.get('statement','调查事项')),'reason':prose(h.get('stop_reason','该项尚未形成完整结论。')),'label':'已复核初筛线索' if confirmed_initial_risk else reasons[h['status']],'status':h['status'],'task_kind':h.get('task_kind'),'risk_fact_key':risk.get('fact_key') if decision=='risk' else None,'evidence_ids':refs if valid else [],'source_valid':valid,'remaining':[prose(v) for v in h.get('unresolved',[])]})
+ if published and include_conclusions and not tasks:
   from backend.agent.graph import verify_id
   for claim in final.get('claims',[]):
    refs=claim.get('evidence_ids',[]);valid=all(verify_id(cid,e,hashes) for e in refs)

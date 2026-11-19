@@ -59,9 +59,18 @@ def execute(run_id,action:Action):
  elif action.tool=='inspect_material_relations':
   from backend.material_analysis.index import fact_index,relations
   result=fact_index(case_id,revision,action.query,action.offset);linked=relations(case_id,revision,action.query,action.offset);result['items']+=linked['items'];result['evidence_ids']=list(dict.fromkeys(result['evidence_ids']+linked['evidence_ids']));result['total']+=linked['total'];result['next_offset']=max((n for n in (result.get('next_offset'),linked.get('next_offset')) if n is not None),default=None);result.update(status='ok',tool=action.tool)
- elif action.tool=='inspect_material_source' or action.tool=='inspect_evidence' and action.evidence_id.startswith('material:'):
+ elif action.tool in ('inspect_material_source','inspect_evidence') and action.evidence_id.startswith('material:'):
   from backend.material_analysis.store import read_source,text
-  value=read_source(case_id,action.evidence_id);result={'status':'ok','tool':action.tool,'evidence_ids':[action.evidence_id],'evidence':{'id':action.evidence_id,'excerpt':text(case_id,action.evidence_id),'source_kind':value['kind']}}
+  try:
+   value=read_source(case_id,action.evidence_id)
+   original=text(case_id,action.evidence_id)
+  except (LookupError,ValueError,OSError):
+   result={'status':'error','reason':'材料来源不存在或原件暂无法校验'}
+  else:
+   end=min(len(original),action.offset+1600)
+   result={'status':'ok','tool':action.tool,'evidence_ids':[action.evidence_id],
+    'evidence':{'id':action.evidence_id,'excerpt':original[action.offset:end],'source_kind':value['kind'],
+                'offset':action.offset,'next_offset':end if end<len(original) else None}}
  elif action.tool=='list_evidence':
   from backend.agent.shared_screen import current_screen
   shared=current_screen(case_id,revision)
@@ -79,7 +88,7 @@ def execute(run_id,action:Action):
   shared=current_screen(case_id,revision)
   values=(shared or {}).get('assessment',{}).get('observations',[])
   result={'status':'ok' if shared else 'needs_input','observations':values[action.offset:action.offset+5],'offset':action.offset,'total':len(values),'next_offset':action.offset+5 if action.offset+5<len(values) else None}
- elif action.tool=='inspect_evidence':
+ elif action.tool in ('inspect_evidence','inspect_material_source'):
   if action.evidence_id.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
    from backend.tools.business_screen import read_business_source
    from backend.tools.file_metadata import read_metadata_source

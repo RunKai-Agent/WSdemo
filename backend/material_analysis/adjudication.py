@@ -3,8 +3,9 @@ import json,re,hashlib
 from functools import lru_cache
 from decimal import Decimal
 from backend.material_analysis.presentation import prose
+from backend.material_analysis import coordination
 VERSION='risk-adjudication-v2'
-RULES={'R01':'本次投标编制或办理人员关联','R02':'本次拟派管理人员身份关联','R03':'本次投标主体信息错置','R04':'自主材料共同异常','R05':'自主报价呈异常规律','R06':'保证金付款来源关联','R07':'可比历史行为异常'}
+RULES={'R01':'本次投标编制或办理人员关联','R02':'本次拟派管理人员身份关联','R03':'本次投标主体信息错置','R04':'自主材料共同异常','R05':'自主报价呈异常规律','R06':'保证金付款来源关联','R07':'可比历史行为异常',coordination.RULE_ID:coordination.TITLE}
 
 @lru_cache(maxsize=8192)
 def norm(s):return re.sub(r'\s+','',str(s)).strip('。；;')
@@ -77,7 +78,19 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
   rows=quote.get('rows',[])
   if quote.get('autonomous') and len(rows)>=5 and quote.get('valid_count',0)>=5 and len({Decimal(str(r[0])) for r in rows})>=5 and all(Decimal(str(r[0]))>0 and Decimal(str(r[1]))>0 for r in rows):
    ratios={Decimal(str(b))/Decimal(str(a)) for a,b in rows};diffs={Decimal(str(b))-Decimal(str(a)) for a,b in rows}
-   if len(ratios)==1 or len(diffs)==1:return result('risk',f"双方{len(rows)}项独立有效自主单价出现稳定的"+('固定比例' if len(ratios)==1 else '固定价差')+'；已对齐计价口径，并核对本次自主报价要求。',docs,'R05',str(sorted(ratios)) if len(ratios)==1 else str(sorted(diffs)),criteria=['足量独立条目','币种单位口径已对齐','本次自主报价要求','规律已复算'],normal=['统一费率/指定价与舍入按上传依据核查'])
+   if len(ratios)==1 or len(diffs)==1:
+    proportion=len(ratios)==1
+    values=ratios if proportion else diffs
+    value=next(iter(values))
+    currencies=quote.get('currencies',[])
+    detail=f'（报价比值约 {value:.6g} 倍）' if proportion else ''
+    if not proportion and len(currencies)==1:
+     unit='元' if currencies[0]=='CNY' else currencies[0]
+     detail=f'（每项相差 {abs(value):.2f} {unit}）'
+    parties='、'.join(sorted({d['bidder'] for d in bids if d.get('bidder')}))
+    pattern='固定比例' if proportion else '固定价差'
+    reason=f'{parties}的 {len(rows)} 项可比自主报价呈{pattern}{detail}。已对齐计价口径，并核对本次自主报价要求。'
+    return result('risk',reason,docs,'R05',str(sorted(values)),criteria=['足量独立条目','币种单位口径已对齐','本次自主报价要求','规律已复算'],normal=['统一费率/指定价与舍入按上传依据核查'])
  if kind=='visual':return result('insufficient','仅建立图像复用或几何对应事实，尚无具体本次异常依据。',docs)
  if all(re.search(r'作者[：:]\s*(?:User|Admin)|WPS Office|Microsoft Word',t) for t in texts):return result('explained','默认作者或通用生成软件一致，不作为共同编制依据。',docs)
  return result('insufficient','现有材料仅支持相同字段、文字或语义对应，未建立具体异常事实。',docs)
@@ -97,17 +110,17 @@ def documents(cid,refs):
 def _documents(cid,refs):
  from backend.tools.source_verification import connection
  from backend.material_analysis import store
- result=[]
+ result=[];hashes={}
  for ref in dict.fromkeys(refs):
   if ref.startswith('material:'):
    s=store.read_source(cid,ref);p=s['payload']
    if s['kind']=='relation':
     result.extend(documents(cid,p.get('parents',[])));continue
    with connection() as c:meta=c.execute('SELECT role,bidder_id,NULL AS lot_id FROM document_metadata WHERE file_id=?',(s['file_id'],)).fetchone()
-   result.append({'ref':ref,'file_id':s['file_id'],'text':p.get('text',p.get('record','')),'role':meta['role'],'bidder':meta['bidder_id'] or field(p.get('text',''),'投标人名称|投标人'),'lot':meta['lot_id'] or p.get('lot',''),'quality':p.get('quality',[]) or p.get('location',{}).get('quality_flags',[])})
+   result.append({'ref':ref,'file_id':s['file_id'],'text':p.get('text',p.get('record','')),'role':meta['role'],'bidder':meta['bidder_id'] or field(p.get('text',''),'投标人名称|投标人'),'lot':meta['lot_id'] or p.get('lot',''),'page':p.get('location',{}).get('page'),'quality':p.get('quality',[]) or p.get('location',{}).get('quality_flags',[])})
   else:
    from backend.agent.graph import verify_id
-   if not verify_id(cid,ref,{}):raise ValueError('invalid_evidence_reference')
+   if not verify_id(cid,ref,hashes):raise ValueError('invalid_evidence_reference')
    with connection() as c:s=c.execute('SELECT e.excerpt,e.file_id,e.source_location,m.role,m.bidder_id,NULL AS lot_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(ref,cid)).fetchone()
    if s:result.append({'ref':ref,'file_id':s['file_id'],'text':s['excerpt'],'role':s['role'],'bidder':s['bidder_id'],'lot':s['lot_id'],'quality':json.loads(s['source_location']).get('quality_flags',[])})
  with connection() as c:
@@ -181,6 +194,8 @@ def scan(job,check):
  from backend.db import db
  sources=index.items(job['case_id'],job['revision'],'text');refs=[s['id'] for s in sources];all_docs=documents(job['case_id'],refs)
  with db() as c:scope=c.execute('SELECT mode,lot_id FROM project_lot_scope WHERE case_id=?',(job['case_id'],)).fetchone()
+ # Match the original document assignments before the pair rules fill unassigned lots.
+ coordination_candidates=coordination.find_candidates(all_docs,dict(scope) if scope else None,check)
  for d in all_docs:
   if not d.get('lot') and scope and scope['mode']=='single':d['lot']=scope['lot_id'] or '__whole_project__'
  templates=[d for d in all_docs if d['role']=='tender_template'];bids=[d for d in all_docs if d['role']!='tender_template'];seen=set();n=0
@@ -190,18 +205,62 @@ def scan(job,check):
   decision=judge([a,b,*templates],scope=scope['mode'] if scope else 'unknown')
   if decision['decision']!='risk' or decision['fact_key'] in seen:continue
   seen.add(decision['fact_key']);store.publish(job['case_id'],job['revision'],job['input_key'],'discovery',{'title':decision['title'],'reason':decision['reason']},decision['evidence_ids'],stable_key=decision['fact_key']);n+=1
+ for candidate in coordination_candidates:
+  check()
+  refs=candidate['evidence_ids']
+  stable=key(coordination.RULE_ID,candidate['subjects'],candidate['lot_id'])
+  pending={**result('insufficient',candidate['reason'],[{'ref':ref} for ref in refs]),'fact_key':stable}
+  store.publish(job['case_id'],job['revision'],job['input_key'],'discovery',
+                {'title':coordination.TITLE,'reason':candidate['reason'],'coordination':candidate},refs,
+                stable_key=stable,_group_decision=pending)
  current=store.current(job['case_id'],migration_key=job['input_key']);existing={r['stable_key'] for r in current if r['input_key']==job['input_key']}
  migrated=0
  for old in current:
   check()
   if old['input_key']==job['input_key'] or old['stable_key'] in existing:continue
+  if old['payload'].get('coordination'):continue
   decision=row_decision(job['case_id'],old)
   p={**old['payload'],'title':decision['title'],'reason':decision['reason'],'reclassified_from':old['id']};p.pop('agent_judgment',None)
   store.publish(job['case_id'],job['revision'],job['input_key'],old['kind'],p,old['evidence_ids'],stable_key=old['stable_key']);existing.add(old['stable_key']);migrated+=1
  return {'risk_facts':n,'reclassified_records':migrated,'judgment_version':VERSION}
 
+def coordination_gate(cid,task,outcome,review):
+ from backend.material_analysis import jobs,store
+ job=jobs.get(cid)
+ stable=task['inputs']['publication']
+ row=next((r for r in store.current(cid,job['input_key']) if r['stable_key']==stable),None)
+ candidate=row['payload'].get('coordination') if row else None
+ if not candidate or job.get('stale') or row['revision']!=task['material_revision']:
+  return result('incomplete','相应材料或判断范围已变化，请重新调查。')
+ refs=candidate['evidence_ids']
+ if not all(store.verify(cid,ref) for ref in refs):
+  return result('incomplete','往来或报价来源暂不可核验。')
+ base={**result('insufficient',candidate['reason'],[{'ref':ref} for ref in refs]),
+       'title':coordination.TITLE,'subjects':candidate['subjects'],'lot_id':candidate['lot_id'],
+       'fact_key':stable,'rule_id':coordination.RULE_ID}
+ if not candidate['established']:
+  if outcome.get('status')=='explained' and review.get('valid') is True:
+   return {**base,'decision':'explained','reason':prose(outcome['reason'])}
+  return {**base,'decision':'needs_materials','missing':candidate['missing']}
+ if outcome.get('status')=='supported' and review.get('valid') is True and review.get('risk_valid') is True:
+  # Independent review must see the cited coordination record and both submissions.
+  from backend.agent.claim_validation import source_text
+  facts=[q for q in outcome.get('facts',[]) if q['evidence_id'] in refs
+         and len(q['quote'])>=4 and q['quote'] in source_text(cid,q['evidence_id'])]
+  cited=documents(cid,[q['evidence_id'] for q in facts])
+  parties={d['bidder'] for d in cited if d['role'] in ('bid','quote')}
+  if set(candidate['subjects'])<=parties and any(
+          d['role'] in ('supplement','unconfirmed') and coordination.DIRECT.search(coordination.clean(d['text'])) for d in cited):
+   return {**base,'decision':'risk'}
+ if outcome.get('status')=='explained' and review.get('valid') is True:
+  return {**base,'decision':'explained','reason':prose(outcome['reason'])}
+ return {**base,'decision':'incomplete','reason':'已定位报价沟通记录，仍需核实往来内容与双方正式投标的对应关系。'}
+
+
 def model_gate(cid,task,outcome,review):
  """The second model reviews the risk inference; content membership alone cannot approve it."""
+ if task.get('inputs',{}).get('coordination'):
+  return coordination_gate(cid,task,outcome,review)
  from backend.material_analysis import index
  from backend.db import db
  refs=list(dict.fromkeys([*task.get('evidence_ids',[]),*[q['evidence_id'] for q in outcome.get('facts',[])],*[q['evidence_id'] for q in outcome.get('normal_checks',[])]]))
@@ -215,7 +274,7 @@ def model_gate(cid,task,outcome,review):
   return decision
  if proposal.get('decision') not in ('risk','needs_materials'):return decision
  rule=proposal.get('rule_id')
- if rule not in RULES:return decision
+ if rule not in RULES or rule==coordination.RULE_ID:return decision
  if not review.get('valid') or review.get('risk_valid') is not True:return decision
  # All asserted criteria need their own literal quotes, including scope and normal explanations.
  from backend.agent.claim_validation import source_text
@@ -275,7 +334,7 @@ def legacy_decision(cid,item,screen):
   group=next((g for g in screen.get('results',[]) if g['tool']=='analyze_quote_pattern' and set(refs)<=set(g.get('evidence_ids',[]))),None)
   if group:
    ts='\n'.join(d['text'] for d in docs if d['role']=='tender_template');metrics=group.get('metrics',{});rows=[[r['a_amount'],r['b_amount']] for r in metrics.get('items',[]) if r.get('a_amount') is not None and r.get('b_amount') is not None]
-   quote={'rows':rows,'valid_count':metrics.get('valid_count',0),'autonomous':bool(re.search(r'自主报价|自主填报|独立报价|自行填报',ts)),'normal_rate':bool(re.search(r'(?<!不采用)(?<!不按)(?<!无)统一费率|指定单价',ts))}
+   quote={'rows':rows,'currencies':sorted({r['currency'] for r in metrics.get('items',[]) if r.get('currency')}),'valid_count':metrics.get('valid_count',0),'autonomous':bool(re.search(r'自主报价|自主填报|独立报价|自行填报',ts)),'normal_rate':bool(re.search(r'(?<!不采用)(?<!不按)(?<!无)统一费率|指定单价',ts))}
    with db() as c:scope=c.execute('SELECT mode,lot_id FROM project_lot_scope WHERE case_id=?',(cid,)).fetchone()
    for d in docs:
     if not d.get('lot') and scope and scope['mode']=='single':d['lot']=scope['lot_id'] or '__whole_project__'

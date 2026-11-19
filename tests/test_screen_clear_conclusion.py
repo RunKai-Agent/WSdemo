@@ -20,6 +20,19 @@ class ClearConclusionTests(unittest.TestCase):
  def test_absent_optional_family_is_declared_not_fabricated_gap(self):
   s=self.healthy();s['results'].append({'tool':'screen_history','status':'needs_input'})
   r=self.check(s);self.assertTrue(r['eligible']);self.assertIn('历史投标记录',r['unchecked'])
+ def test_quote_scope_distinguishes_absent_materials_from_incomplete_comparison(self):
+  s=self.healthy()
+  quote={'tool':'analyze_quote_pattern','status':'needs_input','warnings':['至少需要两份绑定投标人的报价材料']}
+  s['results'].append(quote)
+  result=self.check(s,quote_materials_present=False)
+  self.assertTrue(result['eligible'])
+  self.assertIn('报价比较（未上传投标报价材料）',result['unchecked'])
+  for present in (True,None):
+   result=self.check(s,quote_materials_present=present)
+   self.assertFalse(result['eligible'])
+   self.assertIn('报价比较尚未完成',result['title'])
+  quote['coverage']={'source_validation_failed':True}
+  self.assertFalse(self.check(s,quote_materials_present=False)['eligible'])
  def test_supplied_incomplete_personnel_still_blocks_green(self):
   s=self.healthy();s['results'].append({'tool':'screen_bid_handlers','status':'needs_input','coverage':{'input_records':2}});self.assertFalse(self.check(s)['eligible'])
  def test_declared_field_scope_is_not_a_failed_check_but_truncation_is(self):

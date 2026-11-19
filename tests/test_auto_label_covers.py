@@ -35,6 +35,32 @@ class CoverTests(unittest.TestCase):
   p=parsed('投标文件 商务技术卷','投标人名称：云成市政工程有限公司','标段 L01','标段 L02');p['blocks'][1]['method']='ocr'
   r=propose('投标.pdf',p);self.assertEqual(r['lot_id'],'');self.assertTrue(r['needs_review'])
 
+ def test_bid_annex_requires_a_bidder_field_and_reads_split_lot(self):
+  for title in ('临时工程测算附表','投标技术与资格附件','报价口径及投标函'):
+   with self.subTest(title=title):
+    result=propose('随意命名.pdf',parsed(title,'投标人名称：云成市政工程有限公司；标段编号：','D07。'))
+    self.assertEqual((result['role'],result['bidder_id'],result['lot_id']),('bid','云成市政工程有限公司','D07'))
+    self.assertEqual(propose('附件.pdf',parsed(title,'编制单位 云成市政工程有限公司'))['role'],'unconfirmed')
+    conflict=propose('附件.pdf',parsed(title,'投标人名称：云成市政工程有限公司','投标人名称：顺江建设有限公司'))
+    self.assertEqual(conflict['role'],'unconfirmed')
+
+ def test_common_form_requires_tender_provenance(self):
+  result=propose('未命名.pdf',parsed('踏勘公共表式','招标方提供的示例仅用于演示计算。'))
+  self.assertEqual(result['role'],'tender_template')
+  self.assertEqual(propose('公共表式.pdf',parsed('踏勘公共表式','本公司提供的示例。'))['role'],'unconfirmed')
+
+ def test_bid_support_attachments_require_an_explicit_bidder(self):
+  for title in ('采购询价与引用范围','人员及签审登记','投标人员与签审记录表'):
+   with self.subTest(title=title):
+    bidder='投标人名称：云成市政工程有限公司；标段编号：D07'
+    result=propose('资料.pdf',parsed(title,bidder))
+    self.assertEqual((result['role'],result['bidder_id'],result['lot_id']),('bid','云成市政工程有限公司','D07'))
+    self.assertFalse(result['needs_review'])
+    for fields in (('编制单位 云成市政工程有限公司',),('供应商名称：云成市政工程有限公司',),(bidder,'投标人名称：顺江建设有限公司')):
+     result=propose('资料_云成市政工程有限公司.pdf',parsed(title,*fields))
+     self.assertEqual(result['role'],'unconfirmed')
+     self.assertTrue(result['needs_review'])
+
 class LegacyAnnotationTests(P3ApiTests):
  def test_existing_unlabelled_cover_can_be_annotated_without_reupload(self):
   raw=docx(para('投标文件 商务技术卷')+para('编制单位 云成市政工程有限公司')+para('标段 L01'))
@@ -48,3 +74,32 @@ class LegacyAnnotationTests(P3ApiTests):
   raw=docx(para('供应询价与材料组织记录')+para('资料归档说明'))
   self.client.post(f'/api/cases/{self.cid}/files',files={'files':('归档.docx',raw,'application/vnd.openxmlformats-officedocument.wordprocessingml.document')})
   f=self.client.get(f'/api/cases/{self.cid}').json()['files'][0];self.assertEqual(f['role'],'supplement');self.assertFalse(f.get('bidder_id'));self.assertFalse(f['auto_annotation']['needs_review'])
+
+ def test_recognition_notes_do_not_require_review_for_new_or_saved_labels(self):
+  import json
+  from backend.db import db
+  for title,text,role,note in (
+   ('投标技术与资格附件','投标人名称：云成市政工程有限公司；标段编号：D07','bid','附件标题与投标人字段一致'),
+   ('踏勘公共表式','招标方提供的示例仅用于演示计算。','tender_template','原文记载为招标方提供的公共表式或示例'),
+  ):
+   name=title+'.docx'
+   upload=self.client.post(f'/api/cases/{self.cid}/files',files={'files':(name,docx(para(title)+para(text)),'application/vnd.openxmlformats-officedocument.wordprocessingml.document')})
+   self.assertEqual(upload.status_code,200,upload.text)
+   def row():
+    return next(f for f in self.client.get(f'/api/cases/{self.cid}').json()['files'] if f['name']==name)
+   current=row()
+   self.assertEqual(current['role'],role)
+   self.assertEqual(current['auto_annotation']['recognition_notes'],[note])
+   self.assertFalse(current['auto_annotation']['needs_review'])
+   with db() as c:
+    annotation=current['auto_annotation']
+    annotation.pop('recognition_notes')
+    annotation['reasons']=[note]
+    c.execute('UPDATE auto_annotations SET result_json=? WHERE file_id=?',(json.dumps(annotation),current['id']))
+   self.assertFalse(row()['auto_annotation']['needs_review'])
+   self.assertEqual(row()['auto_annotation']['reasons'],[])
+   with db() as c:
+    annotation['reasons'].append('OCR 自动识别结果需对照原件核验')
+    c.execute('UPDATE auto_annotations SET result_json=? WHERE file_id=?',(json.dumps(annotation),current['id']))
+   self.assertTrue(row()['auto_annotation']['needs_review'])
+   self.assertEqual(row()['auto_annotation']['reasons'],['OCR 自动识别结果需对照原件核验'])

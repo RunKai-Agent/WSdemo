@@ -3,8 +3,8 @@ import re
 
 OPTIONAL_ABSENT={'screen_history':'历史投标记录','screen_participation':'平台业务记录','screen_deposit_sources':'保证金付款记录','screen_bid_handlers':'办理人授权资料','screen_management_members':'拟派管理人员资料'}
 
-def conclusion(screen,job,base_status,risk_count,material_count,incomplete=0,stale=False):
- presentation=screen.get('presentation') or {};pending=presentation.get('clue_count',0)
+def conclusion(screen,job,base_status,risk_count,material_count,incomplete=0,stale=False,pending_count=None,*,quote_materials_present=None):
+ presentation=screen.get('presentation') or {};pending=presentation.get('clue_count',0) if pending_count is None else pending_count
  value={'eligible':False,'state':'incomplete','title':'初筛尚未完成','pending_clue_count':pending,'unchecked':[]}
  if stale or job.get('stale') or screen.get('stale'):
   return {**value,'state':'stale','title':'材料或规则已变化，请重新初筛'}
@@ -25,6 +25,10 @@ def conclusion(screen,job,base_status,risk_count,material_count,incomplete=0,sta
   no_family_records=coverage.get('eligible')==0 if tool in ('screen_bid_handlers','screen_management_members') else not coverage.get('input_records')
   if status=='needs_input' and tool in OPTIONAL_ABSENT and not group.get('findings_candidates') and not group.get('exclusions') and no_family_records and not group.get('inputs'):
    value['unchecked'].append(OPTIONAL_ABSENT[tool]);continue
+  if status=='needs_input' and tool=='analyze_quote_pattern' and '至少需要两份绑定投标人的报价材料' in group.get('warnings',[]):
+   if quote_materials_present is False and no_family_records and not group.get('inputs') and not group.get('findings_candidates') and not group.get('exclusions') and coverage.get('complete') is not False and not coverage.get('source_validation_failed'):
+    value['unchecked'].append('报价比较（未上传投标报价材料）');continue
+   return {**value,'title':'报价比较尚未完成，需至少两家投标人的可比报价材料'}
   declared_fields=(tool=='inspect_mixed_documents' and status=='partial' and coverage.get('blocks',0)>0 and not coverage.get('candidate_limit') and not any(re.search('缺少|未绑定|上限|失败',w) for w in group.get('warnings',[])))
   if status!='ok' and not declared_fields:return value
   if coverage.get('complete') is False or coverage.get('source_validation_failed'):return value

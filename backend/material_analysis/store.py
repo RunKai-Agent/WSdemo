@@ -3,7 +3,7 @@ import hashlib,json,time,uuid
 from collections import OrderedDict
 from pathlib import Path
 from backend.db import db
-VERSION='material-analysis-v4-grouped-semantic'
+VERSION='material-analysis-v6-coordination-scope'
 _file_checks=OrderedDict()
 def file_valid(path,sha):
  try:
@@ -142,6 +142,20 @@ def current(case_id,input_key=None,include_history=False,migration_key=None):
    item['reviews']=[dict(r) for r in c.execute('SELECT id,decision,note,created_at FROM finding_reviews WHERE version_id=? ORDER BY rowid',(item['id'],))]
    if not item['stale'] or include_history:result.append(item)
  return result
+
+def screening_risk_keys(case_id,revision,input_key=None):
+ with db() as c:
+  if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_publications'").fetchone():
+   return set()
+  query="""SELECT DISTINCT json_extract(payload_json,'$.judgment.fact_key')
+   FROM material_publications WHERE case_id=? AND revision=? AND origin='screen'
+   AND json_extract(payload_json,'$.judgment.decision')='risk'
+   AND json_extract(payload_json,'$.reclassified_from') IS NULL"""
+  args=[case_id,revision]
+  if input_key:
+   query+=' AND input_key=?'
+   args.append(input_key)
+  return {row[0] for row in c.execute(query,args) if row[0]}
 
 def version_item(row,c):
  p=json.loads(row['payload_json']);refs=json.loads(row['evidence_json'])

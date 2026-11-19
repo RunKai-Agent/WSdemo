@@ -3,18 +3,38 @@ import re
 from pathlib import Path
 
 COMPANY=r'[\u4e00-\u9fffA-Za-z0-9（）()·&]{4,100}?(?:有限责任公司|股份有限公司|有限公司|合伙企业|事务所)'
-BIDDER_LABELS=('投标人名称','投标单位名称','投标单位','投标人','报价单位','供应商名称')
+BIDDER_OWNER_LABELS=('投标人名称','投标单位名称','投标单位','投标人')
+BIDDER_LABELS=(*BIDDER_OWNER_LABELS,'报价单位','供应商名称')
 BIDDER=re.compile(r'(?:'+ '|'.join(BIDDER_LABELS)+r')\s*[:：]\s*('+COMPANY+r')')
+BIDDER_OWNER=re.compile(r'(?:'+ '|'.join(BIDDER_OWNER_LABELS)+r')\s*[:：]\s*('+COMPANY+r')')
 LOT_LABELS=('标段编号','标段ID','标段号','标包编号','标段')
 LOT=re.compile(r'(?:标段编号|标段ID|标段号|标包编号|(?<![单多])标段)(?:\s*[:：]\s*|\s+)([A-Za-z0-9\u4e00-\u9fff_-]{1,50})',re.I)
+
+BID_ATTACHMENT=re.compile(r'[^：:。；;]{0,50}(?:投标技术与资格附件|技术资格附件|施工技术附件|技术方案附件|测算附表|计算附表|报价口径及投标函|投标函(?:与报价口径)?)')
+BID_SUPPORT_ATTACHMENT=re.compile(r'(?:投标)?(?:采购询价(?:与|及)引用范围(?:说明)?|人员(?:及|与)签审(?:登记|记录)(?:表)?)')
+PUBLIC_ATTACHMENT=re.compile(r'[^：:。；;]{0,45}(?:公共表式(?:和计算示例)?|公共示例|填表示例|招标附表)')
+PUBLIC_ISSUER=re.compile(r'^(?:本表(?:式)?由)?(?:招标方|招标人|采购人|招标代理机构)(?:已|统一)?(?:提供|发布|下发|编制)')
+SPLIT_LOT_LABEL=re.compile(r'(?:标段编号|标段ID|标段号|标包编号|标段)\s*[:：]\s*$')
+# Earlier records stored positive recognition notes alongside review reasons.
+LEGACY_RECOGNITION_NOTES=frozenset((
+ '报价表明确表头',
+ '附件标题与投标人字段一致',
+ '原文记载为招标方提供的公共表式或示例',
+))
+
+SPLIT_LOT_VALUE=re.compile(r'^([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)(?=[。；;，,、\s]|$)')
 
 def propose(name,parsed):
  blocks=parsed.get('blocks',[]);cells=parsed.get('cells',[])
  lines=[str(x.get('text','')).strip() for x in blocks if x.get('text','').strip()]
  lines += [str(x.get('raw','')).strip() for x in cells if str(x.get('raw','')).strip()]
- lines=lines[:10000]; headings=lines[:30]; roles=set(); reasons=[];review=[]
+ lines=lines[:10000]; headings=lines[:30]; roles=set(); notes=[];review=[]
+ bid_attachment=bid_support_attachment=public_attachment=False
  for line in headings:
   clean=re.sub(r'\s+','',line)
+  bid_attachment|=bool(BID_ATTACHMENT.fullmatch(clean))
+  bid_support_attachment|=bool(BID_SUPPORT_ATTACHMENT.fullmatch(clean))
+  public_attachment|=bool(PUBLIC_ATTACHMENT.fullmatch(clean))
   if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})招标文件(?:模板)?$',clean):roles.add('tender_template')
   if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标文件|施工关键方案附件|施工组织关键方案说明)(?:[（(].*[）)])?$',clean):roles.add('bid')
   if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标报价书|投标报价表|报价明细|报价文件|报价表)(?:[（(].*[）)])?$',clean):roles.add('quote')
@@ -23,9 +43,11 @@ def propose(name,parsed):
   if re.fullmatch(r'(?:现场踏勘及)?(?:统一答疑|招标答疑|招标澄清)(?:文件|汇编|说明)?',clean):roles.add('tender_template')
   if re.fullmatch(r'(?:供应)?询价(?:与材料组织)?记录|投标归档(?:与履约前)?核验往来|投标归档与履约前核验往来|资料核验往来|材料组织记录',clean):roles.add('supplement')
  headers={str(c.get('raw','')).strip() for c in cells if int(c.get('row',0))<=5}
- if {'清单编码','规格','单位'}<=headers and headers.intersection({'报价','单价','合价'}):roles.add('quote');reasons.append('报价表明确表头')
+ if {'清单编码','规格','单位'}<=headers and headers.intersection({'报价','单价','合价'}):roles.add('quote');notes.append('报价表明确表头')
  excluded_context=('业绩','招标人','采购人','联合体','分包','其他投标人')
- names={m.group(1) for line in lines if not any(x in line for x in excluded_context) for m in BIDDER.finditer(line)}
+ subject_lines=[line for line in lines if not any(x in line for x in excluded_context)]
+ names={m.group(1) for line in subject_lines for m in BIDDER.finditer(line)}
+ owners={m.group(1) for line in subject_lines for m in BIDDER_OWNER.finditer(line)} if bid_support_attachment else set()
  lots={m.group(1) for line in lines for m in LOT.finditer(line)}
  # Adjacent table cells are a separate explicit field representation.
  lookup={(c.get('sheet'),c.get('row'),c.get('column')):c for c in cells}
@@ -35,8 +57,22 @@ def propose(name,parsed):
   label=str(c.get('raw','')).strip().rstrip('：:');col=c.get('column');n=lookup.get((c.get('sheet'),c.get('row'),col+1)) if isinstance(col,int) else None
   value=str(n.get('raw','')).strip() if n else ''
   preceding=(row_text.get((c.get('sheet'),c['row']-1),[])+row_text.get((c.get('sheet'),c['row']-2),[])) if isinstance(c.get('row'),int) else []
-  if label in BIDDER_LABELS and not any(word in text for text in preceding for word in excluded_context) and re.fullmatch(COMPANY,value):names.add(value)
+  if label in BIDDER_LABELS and not any(word in text for text in preceding for word in excluded_context) and re.fullmatch(COMPANY,value):
+   names.add(value)
+   if bid_support_attachment and label in BIDDER_OWNER_LABELS:owners.add(value)
   if label in LOT_LABELS and re.fullmatch(r'[A-Za-z0-9\u4e00-\u9fff_-]{1,50}',value):lots.add(value)
+ # A title alone does not bind an annex to a bidder or a common source.
+ if len(names)==1 and (bid_attachment or bid_support_attachment and names==owners):
+  roles.add('bid')
+  notes.append('附件标题与投标人字段一致')
+ if public_attachment and not names and any(PUBLIC_ISSUER.search(line) for line in lines[:100]):
+  roles.add('tender_template')
+  notes.append('原文记载为招标方提供的公共表式或示例')
+ # PDF extraction can separate a field label and its value onto adjacent lines.
+ for left,right in zip(blocks,blocks[1:]):
+  if left.get('page')!=right.get('page') or not SPLIT_LOT_LABEL.search(str(left.get('text',''))):continue
+  match=SPLIT_LOT_VALUE.match(str(right.get('text','')).strip())
+  if match:lots.add(match.group(1))
  # A tender BOQ may have price headings but no offered prices. Do not make up a bidder.
  if roles in (set(),{'quote'}) and any(re.search(r'招标(?:工程量)?清单',line) for line in headings):
   price_columns={}
@@ -67,8 +103,7 @@ def propose(name,parsed):
  if parsed.get('quality_flags'):
   labels={'legacy_doc_converted':'旧版 DOC 经系统转换，格式与内容需核对','docx_images_unchecked':'部分 Word 图片无法识别','docx_images_limit':'Word 图片超过10张，未全部识别','docx_headers_footers_unchecked':'Word 页眉页脚尚未覆盖','docx_other_parts_unchecked':'Word 脚注、尾注或批注尚未覆盖','docx_external_links_unchecked':'Word 外部链接未读取','docx_tracked_changes_unchecked':'Word 修订内容需核对','ocr_requires_review':'扫描文字待核验','image_quality_unverified':'图片清晰度待核验','mixed_pdf_image_unchecked':'PDF 中的图片尚未覆盖'}
   review.append('解析存在覆盖限制：'+'、'.join(labels.get(x,x) for x in parsed['quality_flags']))
- reasons.extend(review)
- return {'role':role,'bidder_id':bidder,'lot_id':lot,'quote_basis':quote_basis,'needs_review':bool(review),'reasons':reasons,'basis':'文件名及解析字段' if any('文件名' in x for x in reasons) or not BIDDER.search('\n'.join(lines)) and bool(compilers) and bidder else '解析字段'}
+ return {'role':role,'bidder_id':bidder,'lot_id':lot,'quote_basis':quote_basis,'needs_review':bool(review),'reasons':review,'recognition_notes':notes,'basis':'文件名及解析字段' if any('文件名' in x for x in review) or not BIDDER.search('\n'.join(lines)) and bool(compilers) and bidder else '解析字段'}
 
 def apply_labels(case_id,file_id,name,parsed):
  import json

@@ -36,6 +36,8 @@ from backend.s9.jobs import start_worker,stop_worker
 async def lifespan(app):
     from backend.security import initialize as initialize_security
     initialize_security()
+    from backend.db.case_purge import purge_pending
+    purge_pending()
     from backend.demo.service import start_worker as start_demo,stop_worker as stop_demo
     from backend.material_analysis.jobs import start_worker as start_materials,stop_worker as stop_materials
     start_worker();start_demo();start_materials()
@@ -69,19 +71,43 @@ app.include_router(demo_router)
 
 @app.middleware('http')
 async def hide_deleted_cases(request:Request,call_next):
-    # The project remains in the local database as a recoverable record.
     parts=request.url.path.strip('/').split('/')
     case_id=None
+    deleting=request.method=='DELETE' and len(parts)==3 and parts[:2]==['api','cases']
     with db() as c:
         if len(parts)>=3 and parts[:2]==['api','cases']:
             case_id=parts[2]
-        elif len(parts)>=3 and parts[:2] in (['api','files'],['api','runs'],['api','reports']):
-            table={'files':'files','runs':'agent_runs','reports':'report_snapshots'}[parts[1]]
-            row=c.execute(f'SELECT case_id FROM {table} WHERE id=?',(parts[2],)).fetchone()
+        elif len(parts)>=3 and parts[0]=='api' and parts[1] in _case_children:
+            table,key=_case_children[parts[1]]
+            row=c.execute(f'SELECT case_id FROM {table} WHERE {key}=?',(parts[2],)).fetchone()
             case_id=row['case_id'] if row else None
-        if case_id and c.execute('SELECT 1 FROM deleted_cases WHERE case_id=?',(case_id,)).fetchone():
+        elif len(parts)>=4 and parts[:3]==['api','demo','jobs']:
+            row=c.execute('SELECT case_id FROM user_demo_jobs WHERE id=?',(parts[3],)).fetchone()
+            case_id=row['case_id'] if row else None
+        if case_id and not deleting and (
+            case_id in _deleting or c.execute('SELECT 1 FROM deleted_cases WHERE case_id=?',(case_id,)).fetchone()
+        ):
             return JSONResponse(status_code=404,content={'detail':'项目不存在'})
-    return await call_next(request)
+    if not case_id or request.method in ('GET','HEAD','OPTIONS'):
+        return await call_next(request)
+    if deleting:
+        if _case_writes.get(case_id) or case_id in _deleting:
+            return JSONResponse(status_code=409,content={'detail':'项目正在处理，请稍后重试。'})
+        _deleting.add(case_id)
+        try:return await call_next(request)
+        finally:_deleting.remove(case_id)
+    _case_writes[case_id]=_case_writes.get(case_id,0)+1
+    try:return await call_next(request)
+    finally:
+        _case_writes[case_id]-=1
+        if not _case_writes[case_id]:del _case_writes[case_id]
+
+_case_children={
+    'files':('files','id'),'runs':('agent_runs','id'),'reports':('report_snapshots','id'),
+    'findings':('findings','id'),'finding-versions':('case_finding_versions','id'),
+}
+_case_writes={}
+_deleting=set()
 
 from backend.demo.middleware import protect_preparing_demo
 app.middleware('http')(protect_preparing_demo)

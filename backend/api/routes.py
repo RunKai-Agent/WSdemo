@@ -40,14 +40,14 @@ def cases():
  with db() as c:return [dict(x) for x in c.execute("SELECT cases.*,printf('WS-%04d',n.sequence) AS display_number FROM cases JOIN case_display_numbers n ON n.case_id=cases.id WHERE NOT EXISTS (SELECT 1 FROM deleted_cases d WHERE d.case_id=cases.id) ORDER BY cases.created DESC")]
 @router.delete('/api/cases/{case_id}')
 def delete_case(case_id:str):
- with db() as c:
-  c.execute('BEGIN IMMEDIATE')
-  if c.execute("SELECT 1 FROM s9_jobs WHERE case_id=? AND status IN ('queued','running','paused')",(case_id,)).fetchone():raise HTTPException(409,'项目有活动初筛任务，请先取消')
-  if not c.execute('SELECT 1 FROM cases WHERE id=? AND NOT EXISTS (SELECT 1 FROM deleted_cases WHERE case_id=?)',(case_id,case_id)).fetchone():raise HTTPException(404,'项目不存在')
-  if c.execute("SELECT 1 FROM agent_runs WHERE case_id=? AND status IN ('queued','running','waiting_input','recoverable')",(case_id,)).fetchone():raise HTTPException(409,'项目有未结束的调查，请先取消调查')
-  if c.execute("SELECT 1 FROM parse_jobs WHERE case_id=? AND status IN ('queued','running')",(case_id,)).fetchone():raise HTTPException(409,'项目材料正在导入，请等待处理完成')
-  c.execute('INSERT INTO deleted_cases(case_id) VALUES(?)',(case_id,))
- return {'status':'deleted','retained_locally':True}
+ from backend.db.case_purge import delete
+ try:delete(case_id)
+ except LookupError as exc:raise HTTPException(404,str(exc)) from exc
+ except RuntimeError as exc:raise HTTPException(409,str(exc)) from exc
+ except (OSError,ValueError,sqlite3.Error) as exc:
+  raise HTTPException(503,'项目清理未完成，请重试。') from exc
+ return {'status':'deleted'}
+
 
 @router.post('/api/cases')
 def create(payload:dict):
@@ -62,6 +62,7 @@ def case(case_id:str):
  with db() as c:
   item=c.execute('SELECT * FROM cases WHERE id=?',(case_id,)).fetchone()
   if not item:raise HTTPException(404,'项目不存在')
+  from backend.ingestion.auto_label import LEGACY_RECOGNITION_NOTES
   from backend.ingestion.lot_scope import project_scope
   scope=project_scope(c,case_id)
   files=[dict(x) for x in c.execute('SELECT f.id,f.name,f.sha,f.kind,f.content,m.role,m.bidder_id,a.result_json auto_annotation,(SELECT lot_id FROM s8_document_lots l WHERE l.file_id=f.id ORDER BY id DESC LIMIT 1) AS lot_id,(SELECT basis FROM quote_basis_history q WHERE q.file_id=f.id ORDER BY id DESC LIMIT 1) AS quote_basis FROM files f LEFT JOIN document_metadata m ON m.file_id=f.id LEFT JOIN auto_annotations a ON a.file_id=f.id WHERE f.case_id=?',(case_id,))]
@@ -75,17 +76,19 @@ def case(case_id:str):
      from backend.agent.graph import verify_id
      if verify_id(case_id,row['evidence_id'],{}):f['manual_credit_code']=row['identifier']
    if annotation:
-    reasons=annotation.get('reasons',[])
+    stored_reasons=annotation.get('reasons',[])
+    notes=annotation.get('recognition_notes',[])
+    annotation['recognition_notes']=list(dict.fromkeys([*notes,*(x for x in stored_reasons if x in LEGACY_RECOGNITION_NOTES)]))
+    reasons=[x for x in stored_reasons if x not in LEGACY_RECOGNITION_NOTES]
     if f['role']!='unconfirmed':reasons=[x for x in reasons if x!='材料类型未识别或存在冲突']
     if f['bidder_id']:reasons=[x for x in reasons if x!='投标人未识别或存在冲突']
-    reasons=[x for x in reasons if x!='报价表明确表头']
     reasons=[x for x in reasons if x!='标段未识别或存在冲突']
     if f['role'] in ('bid','quote'):
      if scope['mode']=='multi' and not f['lot_id']:reasons.append('请选择材料所属标段')
      if scope['mode']=='single' and f['lot_id'] and scope['lot_id'] not in ('__whole_project__',f['lot_id']):reasons.append('材料标段与项目标段不一致')
     if f['quote_basis']:reasons=[x for x in reasons if x!='报价口径未明确']
     if annotation.get('manual_confirmed'):reasons=[x for x in reasons if x!='投标人来自文件名，请核对']
-    annotation['reasons']=reasons;annotation['needs_review']=any(x!='报价表明确表头' for x in reasons)
+    annotation['reasons']=reasons;annotation['needs_review']=bool(reasons)
   failures=[dict(x) for x in c.execute('SELECT id,name,reason,created_at FROM upload_failures WHERE case_id=? ORDER BY created_at DESC LIMIT 50',(case_id,))]
   jobs=[dict(x) for x in c.execute("SELECT id,name,status,pages_done,pages_total FROM parse_jobs WHERE case_id=? AND status IN ('queued','running','interrupted') ORDER BY created_at DESC LIMIT 20",(case_id,))]
   findings=[dict(x) for x in c.execute('SELECT f.* FROM findings f LEFT JOIN finding_lifecycle l ON l.finding_id=f.id WHERE f.case_id=? AND COALESCE(l.active,1)=1',(case_id,))]

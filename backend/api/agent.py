@@ -41,6 +41,16 @@ def public(run,_attempt=0):
  return result | legacy | {'investigation':investigation,'stale':stale,'display_status':label,'progress':progress,'business':business,'final':final}
 
 
+def status_view(run):
+ if not run:raise HTTPException(404,'调查不存在')
+ from backend.agent.presentation import snapshot
+ from backend.tools.source_verification import session
+ with session():state=snapshot(run)
+ return {'id':state['run_id'],'status':state['status'],'stale':state['stale'],
+         'investigation':state,'progress':state['progress'],
+         'business':{'can_continue':state['can_continue'],'continuation_key':state['continuation_key']}}
+
+
 class InvestigationRequest(BaseModel):
  focus:str=Field(default='',max_length=500)
  evidence_ids:list[str]=Field(default_factory=list,max_length=20)
@@ -72,12 +82,16 @@ def start(case_id:str,body:InvestigationRequest|None=None):
  submit(rid);return {'run_id':rid,'status':'queued'}
 
 @router.get('/api/cases/{case_id}/runs/latest')
-def latest(case_id:str):
+def latest(case_id:str,summary_only:bool=False):
  with db() as c:r=c.execute('SELECT id FROM agent_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
- return public(store.run_row(r['id'])) if r else {'status':'none'}
+ if not r:return {'status':'none'}
+ run=store.run_row(r['id'])
+ return status_view(run) if summary_only else public(run)
 
 @router.get('/api/runs/{run_id}')
-def get(run_id:str):return public(store.run_row(run_id))
+def get(run_id:str,summary_only:bool=False):
+ run=store.run_row(run_id)
+ return status_view(run) if summary_only else public(run)
 
 @router.get('/api/runs/{run_id}/tools/{request_key}')
 def tool_receipt(run_id:str,request_key:str):
@@ -152,26 +166,29 @@ async def events(run_id:str,request:Request):
  async def stream():
   cursor=after
   while not await request.is_disconnected():
-   with db() as c: rows=c.execute('SELECT seq,type,payload FROM agent_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(run_id,cursor)).fetchall()
-   from backend.security import enabled,session,sanitize
-   if enabled() and not session(request):break
+   from backend.security import enabled,session
+   secured=enabled()
+   if secured and not session(request):break
+   run=store.run_row(run_id)
+   if not run:break
+   with db() as c:rows=c.execute('SELECT seq,type,payload FROM agent_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 100',(run_id,cursor)).fetchall()
+   progress_snapshot=None
    visible={'status','task_started','task_completed','waiting_input','resumed','completed','failed','cancelled','recoverable','screen','partial'}
    for row in rows:
     cursor=row['seq']
-    if enabled() and row['type'] not in visible and row['type'] not in ('model_request','tool_result','tool_cached'):continue
+    if secured and row['type'] not in visible and row['type'] not in ('model_request','tool_result','tool_cached'):continue
     payload=json.loads(row['payload'])
-    if enabled():
+    if secured:
      allowed={'completed','total','material_revision','investigation_count','general_count','candidate_count'}
      payload={k:v for k,v in payload.items() if k in allowed}
      from backend.agent.user_result import LABELS
-     current=store.run_row(run_id)
-     payload['label']=LABELS.get(current['status'],'状态暂不可用')
+     payload['label']=LABELS.get(run['status'],'状态暂不可用')
     event_type=row['type']
-    if enabled() and event_type in ('model_request','tool_result','tool_cached'):
+    if secured and event_type in ('model_request','tool_result','tool_cached'):
      from backend.agent.presentation import snapshot
-     state=snapshot(store.run_row(run_id));payload={'phase':state['phase'],'label':state['label']};event_type='progress'
+     if progress_snapshot is None:progress_snapshot=snapshot(run,include_conclusions=False)
+     payload={'phase':progress_snapshot['phase'],'label':progress_snapshot['label']};event_type='progress'
     yield f"id: {cursor}\nevent: {event_type}\ndata: {json.dumps(payload,ensure_ascii=False)}\n\n"
-   run=store.run_row(run_id)
    if run['status'] in ('completed','partial','failed','cancelled','waiting_input','recoverable') and len(rows)<100:break
    await asyncio.sleep(1)
  return StreamingResponse(stream(),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})

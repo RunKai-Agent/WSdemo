@@ -174,3 +174,63 @@ class RiskTests(P3ApiTests):
   with db() as c:
    self.assertEqual(c.execute('SELECT COUNT(*) FROM agent_budget_batches WHERE run_id=?',(rid,)).fetchone()[0],2)
    self.assertEqual(c.execute('SELECT SUM(charged) FROM agent_budget_reservations WHERE run_id=?',(rid,)).fetchone()[0],86542)
+
+ def test_quote_coordination_completes_through_screen_and_agent_without_focus(self):
+  parties=('柏川智能有限公司','朔宁机电有限公司')
+  project='江桥智慧设备采购项目'
+  for n,(owner,amount) in enumerate(zip(parties,(673100,716400))):
+   file_id=self.add(f'响应卷{n}.txt',f'{project}\n投标人：{owner}\n项目编号 JQ-2027-19 投标截止2027-03-12\n投标总价：{amount}元','bid',owner)
+   response=self.client.post(f'/api/cases/{self.cid}/s8-document-lots',json={'file_id':file_id,'lot_id':'D7'})
+   self.assertEqual(response.status_code,200,response.text)
+  self.add('往来记录.txt',f'{project}\n2027-03-05 内部邮件：{parties[0]}与{parties[1]}双方约定报价，后者维持较高报价并配合投标。','supplement')
+  self.client.post(f'/api/cases/{self.cid}/screen')
+  self.analyze()
+  initial=self.view()
+  self.assertEqual(initial['pending_clue_count'],1,initial)
+  [pending]=initial['pending_items']
+  self.assertTrue(all(owner in pending['title'] for owner in parties))
+  self.assertTrue(pending['next_check'])
+  self.assertTrue(pending['evidence_ids'])
+  self.assertFalse(any(item['rule_id']=='R08' for item in initial['items']))
+  rid=runs.create(self.cid)
+
+  def model(run_id,instruction,context):
+   if context.get('phase')=='conclusion' and context.get('coordination_tasks'):
+    refs=[{'evidence_id':e} for e in context['source_excerpts']]
+    return {'outcomes':[{'hypothesis_id':h['id'],'status':'supported','reason':'已核对两家的本次安排与投标文件。','facts':refs,'normal_checks':refs[:1],'remaining':[]} for h in context['hypotheses']]}
+   return self.model(run_id,instruction,context)
+
+  with patch.object(graph,'call_json',side_effect=model),patch('backend.agent.model.call_json',side_effect=model):
+   graph.run_graph(rid)
+  result=self.view()
+  hits=[i for i in result['items'] if i['rule_id']=='R08']
+  self.assertEqual(len(hits),1,result)
+  self.assertTrue(hits[0]['investigation_result'])
+  self.assertEqual(result['pending_clue_count'],0)
+  self.assertFalse(result['pending_items'])
+  self.assertEqual(result['investigation']['status'],'completed')
+  self.assertIn('现有材料支持',result['investigation']['summary'])
+
+ def test_agent_confirmation_keeps_initial_origin_and_shows_investigation_conclusion(self):
+  self.add('甲.txt','本次施工费用：17×23=398。','bid','甲')
+  self.add('乙.txt','本次施工费用：17×23=398。','bid','乙')
+  self.analyze()
+  original=next(row for row in store.current(self.cid) if row['payload']['judgment']['decision']=='risk')
+  rid=runs.create(self.cid)
+  judgment=original['payload']['judgment']
+  store.publish(self.cid,original['revision'],original['input_key'],original['kind'],
+                {**original['payload'],'agent_judgment':judgment},original['evidence_ids'],
+                origin='agent',run_id=rid,stable_key=original['stable_key'],state='supported')
+  task={'id':'risk-confirmation','status':'supported','task_kind':'material_analysis',
+        'statement':'核对自主测算错误','stop_reason':'复算为391，已经核对双方的投标原文。',
+        'support':original['evidence_ids'],'counterevidence':[],'unresolved':[],'risk':judgment}
+  runs.save_tasks(rid,[task])
+  runs.update(rid,status='completed',screen_json=json.dumps({'agent_engine_version':graph.ENGINE_VERSION}),
+              final_json=json.dumps({'result_published':True,'hypotheses':[task]}))
+  result=self.view()
+  [item]=result['items']
+  self.assertEqual(item['origin'],'规则初筛发现')
+  self.assertFalse(item['investigation_result'])
+  [confirmation]=result['investigation']['conclusions']
+  self.assertEqual(confirmation['label'],'已复核初筛线索')
+  self.assertIn('复算为391',confirmation['reason'])

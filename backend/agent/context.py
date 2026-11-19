@@ -27,7 +27,8 @@ def request_context(state,phase='evidence'):
  from backend.agent import store
  run=store.check_run(state['run_id']);tasks=active_tasks(state)
  requested=set(e for h in tasks for e in h.get('evidence_ids',[]))
- for event in state.get('tool_history',[]):requested.update(event.get('evidence_ids',[]))
+ for event in state.get('tool_history',[]):
+  if event.get('status')=='ok':requested.update(event.get('evidence_ids',[]))
  # Put explicitly opened sources first, then the current hypothesis, then
  # supplementary search material. All sources remain addressable by tools.
  opened=list(dict.fromkeys(
@@ -36,7 +37,7 @@ def request_context(state,phase='evidence'):
  ))
  ids=list(dict.fromkeys([*opened,*(ref for task in tasks for ref in task.get('evidence_ids',[])),*sorted(requested)]))
  # Corrections may be in newly uploaded supplements, outside the original task refs.
- if any(h.get('task_kind') in ('request','material_gap','material_analysis','discovery') for h in tasks):
+ if any(h.get('task_kind') in ('request','material_gap','material_analysis','discovery') and not h.get('inputs',{}).get('coordination') for h in tasks):
   supplementary=[d['id'] for d in active_documents(state) if d['role']=='supplement']
   if supplementary:
    with db() as c:
@@ -76,7 +77,7 @@ def request_context(state,phase='evidence'):
  from backend.agent.budget import estimate_input
  capacity=7500 if phase=='planning' else 9500
  used=estimate_input(json.dumps(ctx,ensure_ascii=False))
- addressable=set(state.get('evidence_ids',[]))|set(calculations)
+ addressable=set(state.get('evidence_ids',[]))|requested|set(calculations)
  for eid in ids:
   if used+300>=capacity:break
   if eid not in addressable:continue

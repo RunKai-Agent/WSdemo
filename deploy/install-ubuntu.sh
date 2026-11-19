@@ -90,7 +90,8 @@ if systemctl cat biaozheng.service >/dev/null 2>&1; then
  systemctl stop biaozheng.service
 fi
 stopped=1
-install -d -m 700 "/var/lib/biaozheng/backups/$stamp"
+install -d -m 700 -o biaozheng -g biaozheng /var/lib/biaozheng/backups
+install -d -m 700 -o biaozheng -g biaozheng "/var/lib/biaozheng/backups/$stamp"
 python3 - "/var/lib/biaozheng/backups/$stamp" <<'PY'
 import pathlib,sqlite3,sys
 data=pathlib.Path('/var/lib/biaozheng/data')
@@ -100,6 +101,14 @@ p=data/'cases.db'
 if p.exists():
  src=sqlite3.connect(f'file:{p}?mode=ro',uri=True);dst=sqlite3.connect(pathlib.Path(sys.argv[1])/p.name);src.backup(dst);src.close();dst.close()
 PY
+# Permanent project deletion also removes its rows from deployment snapshots.
+for snapshot in /var/lib/biaozheng/backups/????????T??????Z; do
+ [[ -d "$snapshot" && ! -L "$snapshot" ]] || continue
+ chown biaozheng:biaozheng "$snapshot"
+ chmod 700 "$snapshot"
+ find "$snapshot" -maxdepth 1 -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*-wal' -o -name '*-shm' \) \
+  -exec chown biaozheng:biaozheng {} + -exec chmod 600 {} +
+done
 ln -sfn "$release" /opt/biaozheng/current
 install -d -m 755 /etc/systemd/journald@biaozheng.conf.d
 cat >/etc/systemd/journald@biaozheng.conf.d/limits.conf <<'LOGGING'
@@ -129,7 +138,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/biaozheng/data
+ReadWritePaths=/var/lib/biaozheng/data /var/lib/biaozheng/backups
 StateDirectory=biaozheng
 LogNamespace=biaozheng
 StandardOutput=journal

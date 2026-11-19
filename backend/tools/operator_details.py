@@ -63,8 +63,7 @@ def specific_text_anomaly(group,item,records,context,template_docs):
  # in the same queue that drives the headline and Agent tasks.
  if any(not record for record in records):return False
  texts=[r.get('excerpt','') for r in records]
- if context is not None and any(re.match(r'^(?:项目名称|项目编号|标段编号)\s*[:：]?',t) and not common_header(t,context) for t in texts):return True
- if not any(re.search(r'\d\s*[×*].*[=＝]|本次.*(?:编制|落款|项目经理|技术负责人|保证金)|证件编号|身份编号|付款账户',t) for t in texts):return False
+ if not any(re.search(r'\d\s*[×*].*[=＝]|本次.*(?:编制|落款|项目经理|技术负责人|保证金)|证件编号|身份编号|付款账户|^(?:项目名称|项目编号|标段编号|规范编号)\s*[:：]',t) for t in texts):return False
  from backend.material_analysis.adjudication import judge
  docs=[]
  for record in records:
@@ -130,19 +129,19 @@ def details(snapshot,lookup=None,reviews=None):
 
 def source_lookup(case_id):
  import json
- from backend.db import db
  from backend.agent.graph import verify_id
+ from .source_verification import connection
  cache={};file_cache={};hashes={}
  def read(eid):
   if eid not in cache:
-   with db() as c:
+   with connection() as c:
     r=c.execute('SELECT e.excerpt,e.file_id,e.source_location,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
    cache[eid]=dict(r) if r and verify_id(case_id,eid,hashes) else None
    if cache[eid]:
     cache[eid]['quality_flags']=json.loads(r['source_location']).get('quality_flags',[])
     fid=r['file_id']
     if fid not in file_cache:
-     with db() as c:blocks=[dict(x) for x in c.execute('SELECT id,excerpt FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,fid))]
+     with connection() as c:blocks=[dict(x) for x in c.execute('SELECT id,excerpt FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,fid))]
      from .s8_identity import ROLE_PATTERN,ROLE_LABELS,HANDLER_ROLES
      names={m[2] for b in blocks for m in ROLE_PATTERN.finditer(b['excerpt']) if ROLE_LABELS[m[1]] in HANDLER_ROLES}
      found={};refs={}
@@ -160,6 +159,7 @@ def source_lookup(case_id):
 
 def present(snapshot):
  from .screen_presentation import summarize
+ from .source_verification import session
  reviews={}
  from backend.db import db
  import json
@@ -168,4 +168,4 @@ def present(snapshot):
    item=json.loads(row['detail_json'])
    key=item['content_group_id'] if row['kind']=='compare_documents' and item.get('content_group_id') else 'issue:'+item['id'] if row['kind'].startswith('business:') and item.get('id') else review_key(row['kind'],item)
    reviews[key]={'decision':row['decision'],'note':row['note'],'created_at':row['created_at']}
- return summarize(snapshot,source_lookup(snapshot['case_id']),reviews)
+ with session():return summarize(snapshot,source_lookup(snapshot['case_id']),reviews)
