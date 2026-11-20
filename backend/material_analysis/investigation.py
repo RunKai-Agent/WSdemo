@@ -8,15 +8,15 @@ def search(cid,query='',offset=0):
  job=jobs.get(cid);sources=index.items(cid,job['revision'],'text')
  if query:
   terms=[t.strip() for t in re.split(r'[,，;；\n、]+',query) if t.strip()]
-  lexical=[x for x in sources if any(t in x['payload']['text'] or t in x['name'] for t in terms)]
+  lexical=[x for x in sources if any(t in x['payload'].get('retrieval_text',x['payload']['text']) or t in x['name'] for t in terms)]
   lexical_ids={x['id'] for x in lexical}
   remaining=[x for x in sources if x['id'] not in lexical_ids]
   if remaining:
    import numpy as np
-   vectors=semantic.embeddings([query,*[x['payload']['text'] for x in remaining]]);order=np.argsort(-(vectors[1:]@vectors[0]));sources=lexical+[remaining[int(n)] for n in order]
+   vectors=semantic.embeddings([query,*[x['payload'].get('retrieval_text',x['payload']['text']) for x in remaining]]);order=np.argsort(-(vectors[1:]@vectors[0]));sources=lexical+[remaining[int(n)] for n in order]
   else:sources=lexical
  page=sources[offset:offset+10]
- return {'items':[{'source':s['id'],'file':s['name'],'file_id':s['file_id'],'bidder':s['bidder_id'],'text':s['payload']['text']} for s in page],'evidence_ids':[s['id'] for s in page],'total':len(sources),'next_offset':offset+10 if offset+10<len(sources) else None}
+ return {'items':[{'source':s['id'],'file':s['name'],'file_id':s['file_id'],'bidder':s['bidder_id'],'text':s['payload']['text'],'context_sources':s['payload'].get('context_sources',[]),'context':s['payload'].get('retrieval_text',s['payload']['text'])} for s in page],'evidence_ids':[s['id'] for s in page],'total':len(sources),'next_offset':offset+10 if offset+10<len(sources) else None}
 
 # Rank business facts above cover text. A match here only selects excerpts for
 # discovery, never decides that a document contains a risk.

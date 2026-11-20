@@ -4,7 +4,7 @@ from functools import lru_cache
 from decimal import Decimal
 from backend.material_analysis.presentation import prose
 from backend.material_analysis import coordination
-VERSION='risk-adjudication-v2'
+VERSION='risk-adjudication-v3'
 RULES={'R01':'本次投标编制或办理人员关联','R02':'本次拟派管理人员身份关联','R03':'本次投标主体信息错置','R04':'自主材料共同异常','R05':'自主报价呈异常规律','R06':'保证金付款来源关联','R07':'可比历史行为异常',coordination.RULE_ID:coordination.TITLE}
 
 @lru_cache(maxsize=8192)
@@ -27,6 +27,36 @@ def result(status,reason,docs=(),rule=None,signature='',criteria=(),normal=(),mi
  refs=list(dict.fromkeys(d['ref'] for d in docs if d.get('ref')))
  subjects=sorted({d['bidder'] for d in docs if d.get('bidder')})
  return {'version':VERSION,'decision':status,'fact_state':'grounded' if refs else 'unverified','rule_id':rule,'title':RULES.get(rule,'材料检查结论'),'reason':prose(reason),'subjects':subjects,'lot_id':next((d.get('lot') for d in docs if d.get('lot')),''),'evidence_ids':refs,'criteria':list(criteria),'normal_checks':list(normal),'missing':list(missing),'fact_key':key(rule,subjects,next((d.get('lot') for d in docs if d.get('lot')),''),signature) if rule else key(status,signature,refs)}
+CALCULATION = re.compile(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)')
+
+def calculation_groups(bids,templates):
+ # One exact erroneous expression per lot, with only directly supporting sources.
+ template_values={m.groups() for d in templates for m in CALCULATION.finditer(d['text'])}
+ groups={}
+ for d in bids:
+  if d.get('role') not in ('bid','quote','supplement') or not d.get('bidder') or history(d['text']):continue
+  if any('ocr' in str(v).lower() or 'verify' in str(v).lower() for v in d.get('quality',[])):continue
+  for m in CALCULATION.finditer(d['text']):
+   if m.groups() in template_values or Decimal(m[1])*Decimal(m[2])==Decimal(m[3]):continue
+   group=groups.setdefault((d.get('lot') or 'unconfirmed:'+d['bidder'],m.groups()),{})
+   group.setdefault(d['ref'],(d,m))
+ return groups
+
+def calculation_decision(group,templates):
+ entries=list(group.values());docs=[d for d,m in entries]
+ first=entries[0][1];actual=Decimal(first[1])*Decimal(first[2])
+ parties=sorted({d['bidder'] for d in docs})
+ expression=first.group()
+ common=len(parties)>1
+ reason=f'原件记载“{expression}”，复算应为{actual}。'
+ if common:reason+=('已核对上传模板，模板未记载同一计算错误。' if templates else '共同模板待补充核对。')
+ counter=[d for d in templates if re.search(r'计算|测算|工程量|数量和单价',d['text']) or any(m.groups()[:2]==first.groups()[:2] for m in CALCULATION.finditer(d['text']))]
+ verdict=result('risk' if common else 'insufficient',reason,docs+counter,'R04' if common else None,norm(expression),criteria=['Decimal已复算'])
+ verdict.update(title='共同计算错误' if common else parties[0]+'的材料计算结果与复算不符',
+     fact_key=key('calculation',docs[0].get('lot') or 'unconfirmed:'+docs[0]['bidder'],first.groups()),calculation=list(first.groups()),
+     source_facts=[{'bidder_id':d['bidder'],'evidence_id':d['ref'],'value':m.group(),'start':m.start(),'end':m.end()} for d,m in entries])
+ return verdict
+
 def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
  """Pure, testable rules over verified source records, never model-authored metadata."""
  payload=payload or {};bids=[d for d in docs if d.get('role')!='tender_template'];templates=[d for d in docs if d.get('role')=='tender_template']
@@ -42,6 +72,8 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
  if all(ordinary(t) for t in texts) and not has_departure:return result('explained','项目名称、文种或常用技术表述属于普通共同内容。',docs,normal=['正常标题、项目字段或常见表述'])
  if all(history(t) for t in texts):return result('insufficient','对应来自历史或其他项目，未建立本次职责关联。',docs)
  if all(re.search(r'依法组成联合体|本次联合体共同投标|合法共同供应|公共标准图|制造商[：:]|厂家资料[：:]|招标代理联系人[：:]',t) for t in texts) and not any(re.search(r'本次(?:拟派)?(?:项目经理|技术负责人|管理人员)|本次(?:编制人|办理人|授权代表)|本次投标落款|[×*].*=',t) for t in texts):return result('explained','材料明确记载联合体、厂家或公共资料语境，单凭该对应不构成本次异常。',docs,normal=['明确的引用或共同服务语境'])
+ for group in calculation_groups(bids,templates).values():
+  if len({d['bidder'] for d,m in group.values()})>1:return calculation_decision(group,templates)
  # Full declared identifiers, not names or masked suffixes. Claim only what records establish.
  for i,a in enumerate(bids):
   for b in bids[i+1:]:
@@ -55,10 +87,6 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
    account=field(x,'付款账户');payer=field(x,'付款户名')
    if account and payer and account==field(y,'付款账户') and payer==field(y,'付款户名') and re.fullmatch(r'[0-9]{10,32}',account) and all('保证金' in t and re.search(r'(?:资金方向|交易方向)[：:]\s*(?:支出|转出)',t) for t in (x,y)):
     return result('risk','双方上传保证金记录记载相同完整付款账户和付款户名，均为本次保证金支出；不是相同收款账户。',pair,'R06',key(account,payer),criteria=['完整付款账户及户名一致','保证金性质','支出方向','项目标段一致'],normal=['已区分付款与收款'])
-   for match in re.finditer(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)',x):
-    expression=match.group();actual=Decimal(match[1])*Decimal(match[2])
-    if match.groups() in {m.groups() for m in match.re.finditer(y)} and actual!=Decimal(match[3]) and not any(norm(expression) in norm(t) for t in ttexts):
-     return result('risk',f"双方均记载“{expression}”，复算应为{actual}。"+('已比对上传模板，模板不含此错误。' if templates else '未提供共同模板；仅判断共同计算错误，未认定编制来源。'),pair+templates,'R04',norm(expression),criteria=['不同投标人','相同计算错误','Decimal已复算']+(['已提供模板未带入此错误'] if templates else []),normal=['已提供模板/共同要求已比对'] if templates else [])
    for label in ('本项目名称','项目名称','项目编号','规范编号','要求参数'):
     v=field(x,label)
     if not v or v!=field(y,label) or history(x) or history(y):continue
@@ -199,6 +227,13 @@ def scan(job,check):
  for d in all_docs:
   if not d.get('lot') and scope and scope['mode']=='single':d['lot']=scope['lot_id'] or '__whole_project__'
  templates=[d for d in all_docs if d['role']=='tender_template'];bids=[d for d in all_docs if d['role']!='tender_template'];seen=set();n=0
+ for group in calculation_groups(bids,templates).values():
+  check();decision=calculation_decision(group,templates)
+  if decision['decision']=='risk':
+   store.publish(job['case_id'],job['revision'],job['input_key'],'special',{'title':decision['title'],'reason':decision['reason']},decision['evidence_ids'],stable_key=decision['fact_key']);n+=1
+  else:
+   store.publish(job['case_id'],job['revision'],job['input_key'],'special',{'title':decision['title'],'reason':decision['reason'],'manual_calculation_review':True,'facts':decision['source_facts']},decision['evidence_ids'],stable_key=decision['fact_key'],_group_decision=decision)
+  seen.add(decision['fact_key'])
  for a,b in candidate_pairs(bids):
   check()
   if a['file_id']==b['file_id'] or not any(re.search(r'本次|保证金|[×*]|项目名称|项目编号|规范编号',d['text']) for d in (a,b)):continue
@@ -315,6 +350,7 @@ def legacy_decision(cid,item,screen):
  from backend.material_analysis import index
  from backend.db import db
  detail=item.get('detail',{});refs=item.get('evidence_ids',[])
+ if item.get('kind')=='compare_file_metadata':return result('insufficient','文件声明属性仅用于人工核对编制来源。',[{'ref':ref} for ref in refs])
  from .batch import current
  from backend.tools.source_verification import session
  prepared=current(cid);cache=prepared.setdefault('assessments',{}) if prepared is not None else {}

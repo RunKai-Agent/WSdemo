@@ -41,10 +41,10 @@ class P2ApiTests(unittest.TestCase):
  def test_rejects_pdf_over_page_limit(self):
   from pypdf import PdfWriter
   cid=self.client.post('/api/cases',json={'name':'页数限制'}).json()['id'];out=io.BytesIO();w=PdfWriter()
-  for _ in range(151):w.add_blank_page(width=50,height=50)
+  for _ in range(301):w.add_blank_page(width=50,height=50)
   w.write(out)
   r=self.client.post('/api/cases/'+cid+'/files',files={'files':('many.pdf',out.getvalue(),'application/pdf')})
-  self.assertIn('超过 150 页',r.json()[0]['error']);self.assertFalse(self.client.get('/api/cases/'+cid).json()['files'])
+  self.assertIn('超过 300 页',r.json()[0]['error']);self.assertFalse(self.client.get('/api/cases/'+cid).json()['files'])
  def test_existing_material_can_be_indexed_without_overwrite(self):
   import hashlib,json
   cid=self.client.post('/api/cases',json={'name':'旧材料'}).json()['id'];raw='旧材料原文'.encode();fid='123456abcdef';(self.root/'data'/fid).write_bytes(raw)

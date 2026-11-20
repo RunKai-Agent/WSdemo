@@ -56,8 +56,8 @@ def get_evidence(case_id:str,evidence_id:str):
   from backend.material_analysis.store import read_source,text
   try:value=read_source(case_id,evidence_id)
   except (LookupError,ValueError,OSError):raise HTTPException(409,'来源已失效，请核对原件')
-  payload=value['payload'];loc=payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox'),'quality_flags':payload.get('quality',[])}
-  return {'id':evidence_id,'file_id':value['file_id'],'name':value['name'],'source_location':loc,'excerpt':text(case_id,evidence_id),'material_kind':value['kind'],'parent_sources':payload.get('parents',[]),'region_url':('/api/cases/'+case_id+'/material-regions/'+evidence_id.split(':',1)[1]) if value['kind']=='region' else None}
+  payload=value['payload'];loc={**(payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox'),'quality_flags':payload.get('quality',[])}),**payload.get('layout',{})}
+  return {'id':evidence_id,'file_id':value['file_id'],'name':value['name'],'source_location':loc,'excerpt':text(case_id,evidence_id),'material_kind':value['kind'],'parent_sources':payload.get('parents',[]),'context_sources':payload.get('context_sources',[]),'region_url':('/api/cases/'+case_id+'/material-regions/'+evidence_id.split(':',1)[1]) if value['kind']=='region' and loc.get('bbox') and (loc['bbox'][2]-loc['bbox'][0])*(loc['bbox'][3]-loc['bbox'][1])<=.65 else None}
  if evidence_id.startswith(('business:','metadata:','s8platform:','annotation:','screen:')):
   from backend.tools.business_screen import read_business_source
   from backend.tools.file_metadata import read_metadata_source
@@ -71,7 +71,14 @@ def get_evidence(case_id:str,evidence_id:str):
  if not r:raise HTTPException(404,'证据不存在')
  from backend.agent.graph import verify_id
  if not verify_id(case_id,evidence_id,{}):raise HTTPException(409,'原文来源已失效或原件被更改')
- out=dict(r);out['source_location']=json.loads(out['source_location']);return out
+ out=dict(r);loc=json.loads(out['source_location'])
+ if loc.get('method') in ('docx_text','docx_table') and loc.get('line'):
+  with db() as c:parsed=c.execute('SELECT blocks_json FROM document_parses WHERE file_id=?',(out['file_id'],)).fetchone()
+  if parsed:
+   block=next((b for b in json.loads(parsed[0]) if b.get('line')==loc['line'] and b.get('text')==out['excerpt']),None)
+   if block:loc.update({k:block[k] for k in ('flow_section','table_id','table_row','table_column') if k in block})
+ out['source_location']=loc
+ return out
 
 class QuoteCounterEvidence(BaseModel):
  code: str=Field(min_length=1,max_length=100)
@@ -97,16 +104,16 @@ def register_quote_counterevidence(case_id:str,body:QuoteCounterEvidence):
 @router.get('/api/cases/{case_id}/files/{file_id}/declared-metadata')
 def declared_metadata(case_id:str,file_id:str):
  import hashlib,re
- from backend.config import DATA_DIR
+ from backend.db.database import DATA_DIR
  from backend.ingestion.file_metadata import extract_file_metadata
  if not re.fullmatch(r'[0-9a-f]{12}',file_id):raise HTTPException(404,'材料不存在')
  with db() as c:row=c.execute('SELECT f.kind,f.sha,f.name FROM files f WHERE f.id=? AND f.case_id=?',(file_id,case_id)).fetchone()
  if not row:raise HTTPException(404,'材料不存在')
  path=DATA_DIR/file_id
  if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(DATA_DIR.resolve()):raise HTTPException(404,'原件不存在')
- raw=path.read_bytes()
- if hashlib.sha256(raw).hexdigest()!=row['sha']:raise HTTPException(409,'原件哈希不一致')
- try:result=extract_file_metadata(raw,row['kind'])
+ from backend.ingestion.limits import file_hash
+ if file_hash(path)!=row['sha']:raise HTTPException(409,'原件哈希不一致')
+ try:result=extract_file_metadata(path if row['kind']=='.pdf' else path.read_bytes(),row['kind'])
  except ValueError as exc:raise HTTPException(422,str(exc))
  return {'source_type':'declared_file_metadata','file_id':file_id,'name':row['name'],'sha256':row['sha'],**result}
 

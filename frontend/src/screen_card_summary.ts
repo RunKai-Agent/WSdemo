@@ -11,10 +11,10 @@ export function cardSummary(g:any){
   if(g.tool==='compare_documents'){
    const loc=(rows:any[])=>Array.from(new Set((rows||[]).map(r=>r.location?.page?'第'+r.location.page+'页':r.location?.line?'第'+r.location.line+'行':'').filter(Boolean))).slice(0,3).join('、');
    const a=loc(x.left_sources),b=loc(x.right_sources),where=a||b?`（材料一${a||'原文'}；材料二${b||'原文'}）`:'';
-   const sourceIds=[x.left||x.left_sources?.[0]?.source,x.right||x.right_sources?.[0]?.source].filter(Boolean);
-   add(`两份材料存在${x.length?x.length+'字':''}相同正文${where}`,{...x,sources:sourceIds.length?sourceIds:x.sources},x.text||x.normalized_text);
+   const sourceIds=[...(x.left_sources||[]).map((r:any)=>r.source),...(x.right_sources||[]).map((r:any)=>r.source),x.left,x.right,...(x.sources||[])].filter(Boolean);
+   add(`${subjects||g.contract?.parties?.map((p:any)=>p.bidder||p.file_name).join('、')||'两份材料'}存在${x.length?x.length+'字':''}相同正文${where}`,{...x,sources:sourceIds.length?sourceIds:x.sources},x.text||x.normalized_text);
   }
-  else if(g.tool==='analyze_quote_pattern'&&x.patterns?.length)add('两份报价呈现'+x.patterns.join('、'),x);
+  else if(g.tool==='analyze_quote_pattern'&&x.patterns?.length)add((subjects||g.contract?.parties?.map((p:any)=>p.bidder||p.file_name).join('、')||'两份材料')+'的报价呈现'+x.patterns.join('、'),x);
   else if(x.relation){
    const names=Array.from(new Set((x.subject_names||[]).filter(Boolean))).join('、');
    const relation:Record<string,string>={identifier_match:'已核验的身份编号一致',name_match_needs_review:`人员姓名相同${names?'（'+names+'）':''}，尚未核实是否同一人`,platform_subject_match:'导入记录使用相同主体标识',shared_account_needs_review:'办理记录使用相同账号'};

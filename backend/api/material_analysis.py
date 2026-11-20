@@ -31,7 +31,12 @@ def _view(cid,offset=0,limit=10,snapshot_ref=None):
   d=adjudication.row_decision(cid,row);records.append((row,d))
  for item in case_findings(cid)['findings']:
   if item.get('stale'):continue
-  d=adjudication.legacy_decision(cid,item,screen)
+  if item['detail'].get('manual_author_review'):
+   from backend.agent.graph import verify_id
+   valid=all(verify_id(cid,ref,{}) for ref in item['evidence_ids'])
+   d=adjudication.result('insufficient' if valid else 'incomplete',item['detail'].get('interpretation',''),[{'ref':ref} for ref in item['evidence_ids']])
+   d['title']=item['detail']['title']
+  else:d=adjudication.legacy_decision(cid,item,screen)
   from backend.tools.assessment_contract import digest
   detail=item['detail']
   originated_in_agent=any(detail.get('id')==digest(['investigated',cid,oid]) for oid in detail.get('observation_ids',[]))
@@ -44,6 +49,14 @@ def _view(cid,offset=0,limit=10,snapshot_ref=None):
  safe=[]
  for row,d in records:
   state=d['decision']
+  if row['payload'].get('manual_author_review') or row['payload'].get('manual_calculation_review'):
+   if state=='insufficient' and d['fact_key'] not in excluded:
+    detail=row['payload']
+    coordination_pending[d['fact_key']]={'id':row['id'],'finding_id':row['stable_key'],'title':prose(detail['title']),
+     'reason':prose(detail.get('interpretation') or detail.get('reason','')),'next_check':'核对原件与对应记录，保存人工复核意见。',
+     'manual_author_review':bool(detail.get('manual_author_review')),'manual_review_required':True,'source_facts':detail.get('facts',[]),'reviews':row['reviews'],'evidence_ids':row['evidence_ids']}
+   if state=='incomplete':counts['incomplete']+=1
+   continue
   if row['payload'].get('coordination') and row.get('origin')=='screen' and state=='insufficient' and d['fact_key'] not in excluded:
    candidate=row['payload']['coordination']
    parties='、'.join(candidate['subjects'])
@@ -60,10 +73,12 @@ def _view(cid,offset=0,limit=10,snapshot_ref=None):
   if state=='risk' and from_initial_rules:screening_risks.add(fact)
   if fact in seen:
    existing=seen[fact]
-   existing['evidence_ids']=list(dict.fromkeys(existing['evidence_ids']+row['evidence_ids']))
+   existing['evidence_ids']=list(dict.fromkeys(existing['evidence_ids']+(d.get('evidence_ids') or row['evidence_ids'])))
+   existing['matched_facts']=list({(f.get('evidence_id'),f.get('start')):f for f in existing.get('matched_facts',[])+d.get('source_facts',[])}.values())
    if from_initial_rules:existing.update(origin='规则初筛发现',investigation_result=False)
    continue
   item={'id':row['id'],'finding_id':row['stable_key'],'title':prose(d['title']),'kind':'围串标风险线索' if state=='risk' else '必要补充材料','state':state,'label':'发现风险线索' if state=='risk' else '需要补充材料','reason':prose(d['reason']),'evidence_ids':d.get('evidence_ids') or row['evidence_ids'],'remaining':[prose(v) for v in d.get('missing',[])],'limitations':[],'origin':'规则初筛发现' if from_initial_rules else 'Agent自动研判','reviews':row['reviews'],'invalid_source':False,'rule_id':d.get('rule_id'),'investigation_result':not from_initial_rules,'fact_key':fact,'extended':row['kind']!='legacy','judgment_version':adjudication.VERSION}
+  item['matched_facts']=d.get('source_facts',[])
   safe.append(item);seen[fact]=item
   if state=='risk':risk_keys.add(fact)
  pending_items=list(coordination_pending.values())
@@ -76,7 +91,7 @@ def _view(cid,offset=0,limit=10,snapshot_ref=None):
   if refs and any(refs<=resolved for resolved in resolved_refs):continue
   pending_items.append({'title':prose(clue['summary']),'reason':prose(clue.get('reason','')),
     'next_check':prose(clue.get('next_check','核对原文、适用范围和正常解释。')),
-    'evidence_ids':(clue.get('preview_evidence_ids') or clue.get('evidence_ids',[]))[:8]})
+    'evidence_ids':clue.get('evidence_ids',[])})
  if job.get('stale') or screen_state.get('stale'):pending_items=[]
  pending=[]
  for task in (screen.get('presentation') or {}).get('tasks',[]):
@@ -97,11 +112,24 @@ def _view(cid,offset=0,limit=10,snapshot_ref=None):
     pending.extend({'title':prose(m),'file_ids':[]} for m in task.get('unresolved',[]))
  from backend.agent.presentation import snapshot as investigation_snapshot
  investigation=investigation_snapshot(case_id=cid,screening_risks=screening_risks-excluded);deep=investigation['status'] if investigation['run_id'] else 'not_started'
+ from backend.api.evidence_preview import descriptors
+ visible=[*safe[offset:offset+limit],*pending_items,*specified,*investigation.get('conclusions',[])]
+ by_source={f['id']:f for f in descriptors(cid,list(dict.fromkeys(e for item in visible for e in item.get('evidence_ids',[]))),include_excerpt=True)}
+ for item in visible:
+  facts=[by_source[ref] for ref in item.get('evidence_ids',[]) if ref in by_source]
+  direct=[f for f in facts if f['file_id'] and f['role']!='tender_template' and f.get('kind')!='relation']
+  parties=sorted({f['bidder_id'] for f in direct if f['bidder_id']})
+  if parties and not all(p in item.get('title','') for p in parties):
+   item['title']='、'.join(parties)+'：'+item.get('title','材料核查')
+  actual=item.get('matched_facts') or item.get('source_facts') or []
+  by_id={f.get('evidence_id'):f for f in actual}
+  item['source_facts']=[{**f,**by_id.get(f['id'],{}),'evidence_id':f['id']} for f in direct]
  if investigation.get('published') and not investigation.get('historical') and deep=='completed':
   investigation['summary']+=' '+(f'现有材料支持{len(risk_keys)}项风险线索。' if risk_keys else '在已检查范围内，未形成有充分依据的围串标风险线索。')
   if pending:investigation['summary']+=f'仍有{len(pending)}项材料需要补充或确认。'
  if job.get('stale') or job['status'] in ('none','failed','cancelled','queued','running'):summary='当前材料的自动核查'+('正在执行。' if job['status'] in ('queued','running') else '尚未完成。')
  else:summary=f"发现{len(risk_keys)}项围串标风险线索，{sum(r['state']=='needs_materials' for r in safe)+len(pending)}项需要补充或确认材料。"
+ if pending_items:summary+=f'另有{len(pending_items)}项待人工复核或深度调查。'
  if counts['incomplete']:summary+='部分来源暂不可核验，相应内容未作判断。'
  if deep=='not_started':summary+='深度研判尚未执行。'
  elif deep in ('queued','running'):summary+='深度研判正在进行，未完成部分尚不能作结论。'

@@ -74,3 +74,4 @@ zstandard==0.25.0
 # Exact text comparison runtime dependency; required on a fresh Linux host.
 pydivsufsort==0.0.20
 wheel==0.48.0
+olefile==0.47

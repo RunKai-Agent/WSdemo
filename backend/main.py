@@ -28,7 +28,7 @@ if os.environ.get("BIAOZHENG_TESTING") != "1":
     initialize_materials()
     mark_recoverable()
     with db() as c:
-        c.execute("UPDATE parse_jobs SET status='interrupted' WHERE status IN ('queued','running')")
+        c.execute("UPDATE parse_jobs SET status='interrupted' WHERE status IN ('queued','running') AND id NOT IN (SELECT id FROM parse_uploads)")
 from backend.api.s9_jobs import router as s9_jobs_router
 from backend.s9.jobs import start_worker,stop_worker
 
@@ -40,9 +40,10 @@ async def lifespan(app):
     purge_pending()
     from backend.demo.service import start_worker as start_demo,stop_worker as stop_demo
     from backend.material_analysis.jobs import start_worker as start_materials,stop_worker as stop_materials
-    start_worker();start_demo();start_materials()
+    from backend.ingestion.upload_jobs import start_worker as start_uploads,stop_worker as stop_uploads
+    start_worker();start_demo();start_materials();start_uploads()
     try:yield
-    finally:stop_materials();stop_demo();stop_worker()
+    finally:stop_materials();stop_demo();stop_worker();stop_uploads()
 
 app = FastAPI(title='围串标识别',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 from backend.security import router as security_router,protect
@@ -68,6 +69,8 @@ from backend.api.material_analysis import router as materials_router
 app.include_router(materials_router)
 from backend.api.demo import router as demo_router
 app.include_router(demo_router)
+from backend.api.evidence_preview import router as evidence_preview_router
+app.include_router(evidence_preview_router)
 
 @app.middleware('http')
 async def hide_deleted_cases(request:Request,call_next):

@@ -1,4 +1,5 @@
 """Bounded, persisted LangGraph investigation with independent counter-review."""
+from backend.ingestion.limits import file_hash
 import hashlib,json,os,re,sqlite3
 from pathlib import Path
 from typing import TypedDict
@@ -348,7 +349,7 @@ def verify_id(case_id,eid,file_hashes=None):
  source=DATA_DIR/r['file_id']
  if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(DATA_DIR.resolve()):return False
  if file_hashes is None or r['file_id'] not in file_hashes:
-  digest_file=hashlib.sha256(source.read_bytes()).hexdigest()
+  digest_file=file_hash(source)
   if file_hashes is not None:file_hashes[r['file_id']]=digest_file
  else:digest_file=file_hashes[r['file_id']]
  if digest_file!=r['sha']:return False

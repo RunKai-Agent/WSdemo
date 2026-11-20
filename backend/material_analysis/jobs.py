@@ -17,11 +17,11 @@ def create(cid):
  return ident
 
 def get(cid,ident=None):
- store.install()
+ store.install();current_key=store.digest(store.manifest(cid))
  with db() as c:
-  row=c.execute('SELECT * FROM material_analysis_jobs WHERE case_id=? '+('AND id=? ' if ident else '')+'ORDER BY created DESC LIMIT 1',(cid,ident) if ident else (cid,)).fetchone()
+  row=c.execute('SELECT * FROM material_analysis_jobs WHERE case_id=? '+('AND id=? ' if ident else '')+'ORDER BY (input_key=?) DESC,created DESC LIMIT 1',(cid,ident,current_key) if ident else (cid,current_key)).fetchone()
  if not row:return {'status':'none','coverage':{},'stale':False}
- value=dict(row);value['coverage']=json.loads(value.pop('coverage_json'));value.pop('manifest_json');value['stale']=store.digest(store.manifest(cid))!=value['input_key'];return value
+ value=dict(row);value['coverage']=json.loads(value.pop('coverage_json'));value.pop('manifest_json');value['stale']=current_key!=value['input_key'];return value
 
 def work(ident,stop=None,caller_check=None):
  from backend.s9.jobs import _compute_lock

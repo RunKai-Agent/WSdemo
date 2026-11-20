@@ -1,7 +1,7 @@
 import os, io, json, hashlib, re, uuid, asyncio
 from pathlib import Path
 from datetime import datetime, timezone
-from fastapi import APIRouter, UploadFile, File, HTTPException
+from fastapi import APIRouter, UploadFile, File, HTTPException, Request, Query
 from fastapi.responses import FileResponse, Response
 from pypdf import PdfReader
 from openpyxl import load_workbook
@@ -90,7 +90,7 @@ def case(case_id:str):
     if annotation.get('manual_confirmed'):reasons=[x for x in reasons if x!='投标人来自文件名，请核对']
     annotation['reasons']=reasons;annotation['needs_review']=bool(reasons)
   failures=[dict(x) for x in c.execute('SELECT id,name,reason,created_at FROM upload_failures WHERE case_id=? ORDER BY created_at DESC LIMIT 50',(case_id,))]
-  jobs=[dict(x) for x in c.execute("SELECT id,name,status,pages_done,pages_total FROM parse_jobs WHERE case_id=? AND status IN ('queued','running','interrupted') ORDER BY created_at DESC LIMIT 20",(case_id,))]
+  jobs=[dict(x) for x in c.execute("SELECT j.id,j.name,j.status,j.pages_done,j.pages_total,u.cancel_requested, u.id IS NOT NULL AS cancellable FROM parse_jobs j LEFT JOIN parse_uploads u ON j.id=u.id WHERE j.case_id=? AND j.status IN ('queued','running','interrupted') ORDER BY j.created_at DESC LIMIT 20",(case_id,))]
   findings=[dict(x) for x in c.execute('SELECT f.* FROM findings f LEFT JOIN finding_lifecycle l ON l.finding_id=f.id WHERE f.case_id=? AND COALESCE(l.active,1)=1',(case_id,))]
   runs=[dict(x) for x in c.execute('SELECT * FROM runs WHERE case_id=? ORDER BY created DESC LIMIT 1',(case_id,))]
   for f in findings:f['evidence']=json.loads(f['evidence'])
@@ -113,66 +113,53 @@ def set_project_lot_scope(case_id:str,payload:dict):
  return {'mode':mode,'lot_id':lot}
 
 @router.post('/api/cases/{case_id}/files')
-async def upload(case_id:str,files:list[UploadFile]=File(...)):
+async def upload(case_id:str,files:list[UploadFile]=File(...),background:bool=False):
  from backend.demo.service import guard as guard_demo
+ from backend.ingestion import upload_jobs
  guard_demo(case_id)
  with db() as c:
   if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
+ if background and len(files)!=1:raise HTTPException(422,'后台导入每次仅接收一份材料')
  results=[]
- def failed(name,reason):
-  with db() as c: c.execute('INSERT INTO upload_failures(id,case_id,name,reason) VALUES(?,?,?,?)',(uuid.uuid4().hex[:12],case_id,name[:200],reason))
-  results.append({'name':name,'error':reason})
- for f in files:
-  raw=await f.read(15*1024*1024+1)
-  if len(raw)>15*1024*1024:failed(f.filename,'文件超过 15 MB');continue
-  ext=Path(f.filename).suffix.lower(); pages=[]
-  job_id=uuid.uuid4().hex[:12]
-  with db() as c:
-   c.execute('BEGIN IMMEDIATE')
-   if c.execute('SELECT 1 FROM deleted_cases WHERE case_id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
-   c.execute('INSERT INTO parse_jobs(id,case_id,name,status) VALUES(?,?,?,?)',(job_id,case_id,f.filename[:200],'queued'))
-  def progress(done,total):
-   with db() as c:c.execute('UPDATE parse_jobs SET pages_done=?,pages_total=? WHERE id=?',(done,total,job_id))
-  try:
-   if ext=='.pdf':
-    try: incoming_pages=len(PdfReader(io.BytesIO(raw)).pages)
-    except Exception: raise ValueError('PDF 无法读取或已加密')
-    with db() as c:
-     existing=c.execute("SELECT content FROM files WHERE case_id=? AND kind='.pdf'",(case_id,)).fetchall()
-    total=sum(len(json.loads(r['content'])) for r in existing)
-    if total+incoming_pages>300: raise ValueError('项目 PDF 总页数超过 300 页')
-   async with parse_semaphore:
-    with db() as c:c.execute("UPDATE parse_jobs SET status='running' WHERE id=?",(job_id,))
-    parsed=await asyncio.to_thread(parse_structured,raw,ext,progress)
-   pages=parsed['pages']
-   with db() as c:
-    existing=c.execute("SELECT content FROM files WHERE case_id=? AND kind='.pdf'",(case_id,)).fetchall()
-   total=sum(len(json.loads(r['content'])) for r in existing)
-   if ext=='.pdf' and total+len(pages)>300: raise ValueError('项目 PDF 总页数超过 300 页')
-   sha=hashlib.sha256(raw).hexdigest(); fid=uuid.uuid4().hex[:12]
-   path=ROOT/'data'/fid
-   with db() as c: duplicate=c.execute('SELECT id FROM files WHERE sha=? LIMIT 1',(sha,)).fetchone()
-   previous=ROOT/'data'/duplicate['id'] if duplicate and re.fullmatch(r'[0-9a-f]{12}',duplicate['id']) else None
-   if previous and not previous.is_symlink() and previous.is_file() and hashlib.sha256(previous.read_bytes()).hexdigest()==sha: os.link(previous,path)
-   else: path.write_bytes(raw)
-   try:
-    with db() as c:
-     c.execute('INSERT INTO files VALUES(?,?,?,?,?,?)',(fid,case_id,f.filename,sha,json.dumps(pages,ensure_ascii=False),ext))
-     c.execute('INSERT INTO document_parses VALUES(?,?,?,?,?)',(fid,'p2-structured-2-sourceboundaries',json.dumps(parsed['blocks'],ensure_ascii=False),json.dumps(parsed['cells'],ensure_ascii=False),json.dumps(parsed['quality_flags'],ensure_ascii=False)))
-     c.execute("UPDATE parse_jobs SET status='completed' WHERE id=?",(job_id,))
-   except Exception:
-    path.unlink(missing_ok=True);raise
-   from backend.ingestion.auto_label import apply_labels,record_failure
-   try:annotation=apply_labels(case_id,fid,f.filename,parsed)
-   except Exception:annotation=record_failure(case_id,fid)
-   results.append({'name':f.filename,'pages':len(pages),'auto_annotation':annotation,'warning':'未识别到文本，请检查扫描清晰度' if not any(x['text'].strip() for x in pages) else None})
-  except ValueError as e:
-   with db() as c:c.execute("UPDATE parse_jobs SET status='failed' WHERE id=?",(job_id,))
-   failed(f.filename,str(e))
-  except Exception:
-   with db() as c:c.execute("UPDATE parse_jobs SET status='failed' WHERE id=?",(job_id,))
-   failed(f.filename,'文件解析失败，请检查文件格式')
+ for file in files:
+  value=await upload_jobs.enqueue(case_id,file)
+  if background or 'error' in value:results.append(value);continue
+  await asyncio.to_thread(upload_jobs.process,value['task_id'])
+  while True:
+   state=upload_jobs.status(case_id,value['task_id'])
+   if state['status'] in ('completed','failed','cancelled','interrupted'):break
+   await asyncio.sleep(.2)
+  results.append(state['result'])
  return results
+
+@router.post('/api/cases/{case_id}/files/stream',status_code=202)
+async def upload_stream(case_id:str,request:Request,name:str=Query(min_length=1,max_length=200)):
+ from backend.demo.service import guard as guard_demo
+ from backend.ingestion.upload_jobs import enqueue_stream
+ guard_demo(case_id)
+ with db() as c:
+  if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
+ return await enqueue_stream(case_id,name,request.stream())
+
+@router.get('/api/cases/{case_id}/parse-jobs/{job_id}')
+def parse_job(case_id:str,job_id:str):
+ from backend.ingestion.upload_jobs import status
+ try:return status(case_id,job_id)
+ except LookupError:raise HTTPException(404,'解析任务不存在')
+
+@router.post('/api/cases/{case_id}/parse-jobs/{job_id}/resume')
+def resume_parse_job(case_id:str,job_id:str):
+ from backend.ingestion.upload_jobs import resume
+ try:return resume(case_id,job_id)
+ except LookupError:raise HTTPException(404,'解析任务不存在')
+ except ValueError as exc:raise HTTPException(409,str(exc))
+
+@router.delete('/api/cases/{case_id}/parse-jobs/{job_id}')
+def cancel_parse_job(case_id:str,job_id:str):
+ from backend.ingestion.upload_jobs import cancel
+ try:return cancel(case_id,job_id)
+ except LookupError:raise HTTPException(404,'解析任务不存在')
+
 @router.post('/api/files/{fid}/parse')
 async def reparse_file(fid:str):
  if not re.fullmatch(r'[0-9a-f]{12}',fid):raise HTTPException(404,'文件不存在')
@@ -182,10 +169,15 @@ async def reparse_file(fid:str):
  if exists:raise HTTPException(409,'材料已有解析结果，不会覆盖')
  source=ROOT/'data'/fid
  if not row or source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to((ROOT/'data').resolve()):raise HTTPException(404,'文件不存在')
- raw=await asyncio.to_thread(source.read_bytes)
- if hashlib.sha256(raw).hexdigest()!=row['sha']:raise HTTPException(409,'原件哈希不匹配，无法重新解析')
+ from backend.ingestion.limits import file_hash
+ if await asyncio.to_thread(file_hash,source)!=row['sha']:raise HTTPException(409,'原件哈希不匹配，无法重新解析')
+ def parse():
+  from backend.s9.jobs import _compute_lock
+  from backend.ingestion.structured import parse_pdf
+  with _compute_lock,parse_semaphore.lock:
+   return parse_pdf(source) if row['kind']=='.pdf' else parse_structured(source.read_bytes(),row['kind'])
  try:
-  async with parse_semaphore:parsed=await asyncio.to_thread(parse_structured,raw,row['kind'])
+  parsed=await asyncio.to_thread(parse)
   with db() as c:
    c.execute('INSERT INTO document_parses VALUES(?,?,?,?,?)',(fid,'p2-structured-2-sourceboundaries',json.dumps(parsed['blocks'],ensure_ascii=False),json.dumps(parsed['cells'],ensure_ascii=False),json.dumps(parsed['quality_flags'],ensure_ascii=False)))
    c.execute('UPDATE files SET content=? WHERE id=?',(json.dumps(parsed['pages'],ensure_ascii=False),fid))

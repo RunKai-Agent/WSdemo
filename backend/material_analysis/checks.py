@@ -12,7 +12,7 @@ def publish(job,kind,title,reason,refs,**extra):
 def text_checks(job,check):
  cid,rev=job['case_id'],job['revision'];items=index.items(cid,rev,'text');templates=[x for x in items if x['role']=='tender_template'];bids=[x for x in items if x['role'] in ('bid','quote','supplement') and x['bidder_id'] and len(x['payload']['text'])>=20]
  if not bids:return {'semantic':'没有足够的可比文字材料','semantic_pairs':0}
- all_items=templates+bids;vectors=semantic.embeddings([x['payload']['text'] for x in all_items],check);template_vectors=vectors[:len(templates)];bv=vectors[len(templates):];count=0
+ all_items=templates+bids;vectors=semantic.embeddings([x['payload'].get('retrieval_text',x['payload']['text']) for x in all_items],check);template_vectors=vectors[:len(templates)];bv=vectors[len(templates):];count=0
  template_matches=np.zeros(len(bids),dtype=bool)
  if len(templates):
   for start in range(0,len(bids),64):
@@ -62,10 +62,6 @@ def common_checks(job,check):
   check()
   if not comparable(a,b):continue
   left,right=a['payload']['text'],b['payload']['text'];special=[];template_refs=[]
-  # Explicit calculations are reproducible. Merely unusual engineering values aren't called wrong.
-  for match in re.finditer(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)',left):
-   from decimal import Decimal
-   if match.groups() in {m.groups() for m in match.re.finditer(right)} and Decimal(match[1])*Decimal(match[2])!=Decimal(match[3]):special.append(match.group())
   for pattern in (r'(?:引用文件|规范编号|参考编号)[：:]\s*([^；;。\n]{3,60})',r'(?:原项目名称|适用项目)[：:]\s*([^；;。\n]{3,60})'):
    for match in re.finditer(pattern,left):
     if match.group() in right:special.append(match.group())

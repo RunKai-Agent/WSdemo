@@ -217,6 +217,8 @@ def _purge(ids):
 def delete(cid):
     """Hide the case first, then purge. A failure leaves a durable retry marker."""
     from backend.s9.jobs import _compute_lock
+    from backend.ingestion.upload_jobs import cancel_case
+    cancel_case(cid)
     with _purge_lock:
         with database.db() as c:
             c.execute('BEGIN IMMEDIATE')

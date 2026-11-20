@@ -1,15 +1,19 @@
 """Append-only evidence/publications; jobs are tied to complete material manifests."""
+from backend.ingestion.limits import file_hash
 import hashlib,json,time,uuid
 from collections import OrderedDict
 from pathlib import Path
 from backend.db import db
-VERSION='material-analysis-v6-coordination-scope'
+VERSION='material-analysis-v7-structure-segments'
+def segment_profile():
+ import os
+ return 'legacy-220' if os.getenv('BIAOZHENG_SEGMENTATION')=='legacy' else VERSION
 _file_checks=OrderedDict()
 def file_valid(path,sha):
  try:
   st=path.stat();key=(str(path),sha,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
   if path.is_symlink() or not path.is_file():return False
-  if key not in _file_checks:_file_checks[key]=hashlib.sha256(path.read_bytes()).hexdigest()==sha
+  if key not in _file_checks:_file_checks[key]=file_hash(path)==sha
   while len(_file_checks)>512:_file_checks.popitem(last=False)
   return _file_checks[key]
  except OSError:return False
@@ -21,6 +25,7 @@ def install():
  CREATE UNIQUE INDEX IF NOT EXISTS material_analysis_active ON material_analysis_jobs(case_id) WHERE status IN ('queued','running');
  CREATE TABLE IF NOT EXISTS material_sources(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,file_id TEXT NOT NULL,revision INTEGER NOT NULL,kind TEXT NOT NULL,file_sha TEXT NOT NULL,payload_json TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS material_sources_lookup ON material_sources(case_id,revision,file_id);
+ CREATE TABLE IF NOT EXISTS material_index_versions(case_id TEXT NOT NULL,revision INTEGER NOT NULL,version TEXT NOT NULL,PRIMARY KEY(case_id,revision));
  CREATE TABLE IF NOT EXISTS material_vectors(model_key TEXT NOT NULL,text_hash TEXT NOT NULL,vector BLOB NOT NULL,PRIMARY KEY(model_key,text_hash));
  CREATE TABLE IF NOT EXISTS material_publications(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,stable_key TEXT NOT NULL,case_id TEXT NOT NULL,revision INTEGER NOT NULL,input_key TEXT NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,origin TEXT NOT NULL,run_id TEXT,payload_json TEXT NOT NULL,evidence_json TEXT NOT NULL,created REAL NOT NULL);
  CREATE INDEX IF NOT EXISTS material_publication_lookup ON material_publications(case_id,revision,stable_key,sequence);
@@ -31,7 +36,7 @@ def manifest(case_id):
  from backend.s9.jobs import snapshot
  from backend.material_analysis.semantic import MODEL_KEY
  with db() as c:value=snapshot(c,case_id)
- return {**value,'analysis_version':VERSION,'semantic_model':MODEL_KEY}
+ return {**value,'analysis_version':VERSION,'segment_profile':segment_profile(),'semantic_model':MODEL_KEY}
 def source(case_id,revision,file,kind,payload):
  value=[case_id,revision,file['id'],file['sha'],kind,payload];ident='material:'+digest(value)[:32]
  from contextlib import nullcontext

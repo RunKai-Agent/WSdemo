@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 def parse(raw: bytes, ext: str):
     if ext == '.pdf':
         pdf = PdfReader(io.BytesIO(raw))
-        if len(pdf.pages) > 150: raise ValueError('PDF 超过 150 页')
+        if len(pdf.pages) > 300: raise ValueError('PDF 超过 300 页')
         return [{'location':f'第 {i+1} 页','text':p.extract_text() or ''} for i,p in enumerate(pdf.pages)]
     if ext in ('.txt','.csv'):
         return [{'location':'全文','text':raw.decode('utf-8-sig')}]

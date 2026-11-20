@@ -36,7 +36,7 @@ def _case_findings(case_id,status='',subject=''):
    item=version(row,c);item['stale']=item['material_revision']!=rev['revision']
    item['schema_outdated']=item['kind']=='compare_documents' and current_contract=='s9-result-v4' and item['contract_version']!='s9-result-v4'
    item['stale']=item['stale'] or item['schema_outdated']
-   if item['kind'] in ('compare_documents','screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
+   if item['kind'] in ('compare_documents','screen_bid_handlers','screen_management_members','inspect_mixed_documents','compare_file_metadata'):
     from backend.agent.graph import verify_id
     item['invalid_source']=any(not verify_id(case_id,eid,file_hashes) for eid in item['evidence_ids']);item['stale']=item['stale'] or item['invalid_source']
    if status and item['status']!=status:continue
@@ -79,7 +79,7 @@ def review(version_id:str,body:Review):
   kind=c.execute('SELECT kind FROM case_findings WHERE id=?',(row['finding_id'],)).fetchone()
   recent=c.execute('SELECT result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(row['case_id'],)).fetchone()
   if kind and kind['kind']=='compare_documents' and recent and json.loads(recent[0]).get('contract_version')=='s9-result-v4' and json.loads(row['detail_json']).get('contract_version')!='s9-result-v4':raise HTTPException(409,'该线索属于历史契约，请复核当前内容组')
-  if kind and kind['kind'] in ('compare_documents','screen_bid_handlers','screen_management_members','inspect_mixed_documents'):
+  if kind and kind['kind'] in ('compare_documents','screen_bid_handlers','screen_management_members','inspect_mixed_documents','compare_file_metadata'):
    from backend.agent.graph import verify_id
    if any(not verify_id(row['case_id'],eid,{}) for eid in json.loads(row['evidence_json'])):raise HTTPException(409,'来源无效，请重新核对原件')
   rid=uuid.uuid4().hex;c.execute('INSERT INTO finding_reviews(id,version_id,decision,note) VALUES(?,?,?,?)',(rid,version_id,body.decision,body.note.strip()))

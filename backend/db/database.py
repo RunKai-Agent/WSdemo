@@ -86,6 +86,8 @@ def initialize():
         CREATE TABLE IF NOT EXISTS report_snapshots(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,review_revision INTEGER NOT NULL,snapshot_hash TEXT NOT NULL,snapshot_json TEXT NOT NULL,html_blob BLOB NOT NULL,pdf_blob BLOB NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS deterministic_cache(cache_key TEXT PRIMARY KEY,result_json TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS parse_jobs(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,name TEXT NOT NULL,status TEXT NOT NULL,pages_done INTEGER NOT NULL DEFAULT 0,pages_total INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS parse_uploads(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,kind TEXT NOT NULL,sha TEXT NOT NULL,bytes INTEGER NOT NULL,cancel_requested INTEGER NOT NULL DEFAULT 0,result_json TEXT);
+        CREATE TABLE IF NOT EXISTS parse_page_checkpoints(case_id TEXT NOT NULL,job_id TEXT NOT NULL,page INTEGER NOT NULL,payload_json TEXT NOT NULL,PRIMARY KEY(job_id,page));
         CREATE TABLE IF NOT EXISTS document_parses(file_id TEXT PRIMARY KEY,parser_version TEXT NOT NULL,blocks_json TEXT NOT NULL,cells_json TEXT NOT NULL,quality_json TEXT NOT NULL,FOREIGN KEY(file_id) REFERENCES files(id));
         CREATE TABLE IF NOT EXISTS upload_failures(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,name TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(case_id) REFERENCES cases(id));
         CREATE TABLE IF NOT EXISTS case_revisions(case_id TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,FOREIGN KEY(case_id) REFERENCES cases(id));

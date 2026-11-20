@@ -146,6 +146,11 @@ def sections(s):
    for gap in item.get('remaining',[]):yield ('p','需补充：'+gap,[])
    for review in item.get('reviews',[]):yield ('p',DECISIONS.get(review['decision'],'人工复核')+'：'+review['note'],[])
    yield from sources(s,item['evidence_ids'])
+  for item in view.get('pending_items',[]):
+   yield ('sub',item['title']+'：'+('待人工复核' if item.get('manual_review_required') else '待调查'),[])
+   yield ('p',item.get('reason',''),[])
+   if item.get('next_check'):yield ('p',item['next_check'],[])
+   yield from sources(s,item.get('evidence_ids',[]))
   for item in view['material_requests']:yield ('p','需要补充或确认材料：'+item['title'],[])
   investigation=view.get('investigation')
   if investigation and investigation.get('run_id'):

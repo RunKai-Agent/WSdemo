@@ -1,4 +1,5 @@
 """Original-coordinate text and visual regions; originals are never modified."""
+from backend.ingestion.limits import file_hash
 import hashlib,io,json,re,zipfile
 from pathlib import Path
 from PIL import Image
@@ -23,47 +24,65 @@ def build(cid,check=lambda:None):
  for d in docs:
   check();file=files[d['id']]
   if d['role']=='supplement' and d['bidder_id'] and not d['lot_id'] and scope['mode']=='single':d['lot_id']=scope['lot_id']
-  for block in d['blocks']:
-   text=block['text'];offset=0
-   while offset<len(text):
-    part=text[offset:offset+220]
-    if part.strip():
-     store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'location':block['location'],'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
-    offset+=220
+  from backend.ingestion.segments import segments,contextual_blocks,retrieval_text
+  profile=store.segment_profile()
+  if profile=='legacy-220':
+   for block in d['blocks']:
+    check();text=block['text']
+    for offset in range(0,len(text),220):
+     part=text[offset:offset+220]
+     if part.strip():
+      store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'location':block['location'],'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
+  for block,context,refs in (contextual_blocks(d) if profile!='legacy-220' else []):
+   check();text=block['text']
+   for offset,part in segments(text,table_row=bool(block.get('layout',{}).get('table_id'))):
+    store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'end':offset+len(part),'location':block['location'],'layout':block.get('layout',{}),'retrieval_text':retrieval_text(part,context),'index_version':store.VERSION,'context_sources':refs,'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
   if any(b.get('method')=='ocr' or any('ocr' in flag.lower() for flag in b['location'].get('quality_flags',[])) for b in d['blocks']):coverage['warnings'].append('含OCR识别内容；共同短字差异须回看原图，不能直接当作共同错误。')
   path=Path(database.DATA_DIR)/file['id']
-  if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=file['sha']:raise ValueError('invalid_evidence_reference')
+  if path.is_symlink() or not path.is_file() or file_hash(path)!=file['sha']:raise ValueError('invalid_evidence_reference')
   if file['kind'] in ('.png','.jpg','.jpeg'):
    with Image.open(path) as image:_region(cid,rev,file,image,1,[0,0,1,1],['需对照原图核实区域用途']);coverage['regions']+=1
   elif file['kind']=='.pdf':
    import pypdfium2 as pdfium
-   from backend.ingestion.structured import _bbox
-   pdf=pdfium.PdfDocument(path)
+   from backend.ingestion.structured import _bbox,MAX_IMAGE_PIXELS
+   from backend.ingestion.pdf_gate import PDFIUM_LOCK
+   by_page={}
+   for block in d['blocks']:
+    by_page.setdefault(block['location'].get('page'),[]).append(block)
+   with PDFIUM_LOCK:
+    pdf=pdfium.PdfDocument(path);total_pages=len(pdf)
    try:
-    for n in range(len(pdf)):
-     check();page=pdf[n]
-     try:
-      w,h=page.get_size();rotation=page.get_rotation()
-      for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
-       check();bounds=obj.get_bounds();box=_bbox(bounds,w,h);bitmap=None
-       try:
-        bitmap=obj.get_bitmap();image=bitmap.to_pil().copy()
-        if min(image.size)<24:continue
-        notes=['rotation_unverified','原页方向变换尚未核验，区域仅供对照原页'] if rotation else []
-        if (box[2]-box[0])*(box[3]-box[1])>.65:
-         # Suppress ordinary text when a page is an entire scan.
-         from PIL import ImageDraw
-         draw=ImageDraw.Draw(image)
-         for block in d['blocks']:
-          loc=block['location'];b=loc.get('bbox')
-          if loc.get('page')==n+1 and b and not rotation:draw.rectangle([b[0]*image.width,b[1]*image.height,b[2]*image.width,b[3]*image.height],fill='white')
-         notes.append('整页扫描已遮蔽可定位文字；未定位区域和低纹理仍需人工核查')
-        _region(cid,rev,file,image,n+1,box,notes);coverage['regions']+=1
-       except (ValueError,RuntimeError):coverage['warnings'].append('部分图像区域无法提取，请对照原页核查')
-       finally:
-        if bitmap:bitmap.close()
-     finally:page.close()
-   finally:pdf.close()
+    for n in range(total_pages):
+     check()
+     with PDFIUM_LOCK:
+      page=pdf[n]
+      try:
+       w,h=page.get_size();rotation=page.get_rotation()
+       for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+        check();bounds=obj.get_bounds();box=_bbox(bounds,w,h);bitmap=None;image=None
+        try:
+         iw,ih=obj.get_size()
+         if iw*ih>MAX_IMAGE_PIXELS:
+          coverage['warnings'].append('部分原始图像像素过大，需对照原件核查，视觉检查未完整覆盖。');continue
+         bitmap=obj.get_bitmap();image=bitmap.to_pil().copy()
+         if min(image.size)<24:continue
+         notes=['rotation_unverified','原页方向变换尚未核验，区域仅供对照原页'] if rotation else []
+         if (box[2]-box[0])*(box[3]-box[1])>.65:
+          # Suppress ordinary text when a page is an entire scan.
+          from PIL import ImageDraw
+          draw=ImageDraw.Draw(image)
+          for block in by_page.get(n+1,[]):
+           loc=block['location'];b=loc.get('bbox')
+           if loc.get('page')==n+1 and b and not rotation:draw.rectangle([b[0]*image.width,b[1]*image.height,b[2]*image.width,b[3]*image.height],fill='white')
+          notes.append('整页扫描已遮蔽可定位文字；未定位区域和低纹理仍需人工核查')
+         _region(cid,rev,file,image,n+1,box,notes);coverage['regions']+=1
+        except (ValueError,RuntimeError):coverage['warnings'].append('部分图像区域无法提取，请对照原页核查')
+        finally:
+         if image:image.close()
+         if bitmap:bitmap.close()
+      finally:page.close()
+   finally:
+    with PDFIUM_LOCK:pdf.close()
   elif file['kind'] in ('.docx','.doc'):
    raw=path.read_bytes()
    if file['kind']=='.doc':
@@ -82,12 +101,20 @@ def build(cid,check=lambda:None):
   elif file['kind'] not in ('.txt','.csv','.xlsx'):
    coverage['warnings'].append('存在尚未执行视觉检查的文件格式')
  coverage['warnings']=list(dict.fromkeys(coverage['warnings']))
+ from .batch import current
+ from contextlib import nullcontext
+ batch=current(cid,rev)
+ with (nullcontext(batch['connection']) if batch else db()) as c:
+  c.execute('INSERT OR REPLACE INTO material_index_versions VALUES(?,?,?)',(cid,rev,store.segment_profile()))
  return coverage
 
 def items(cid,rev,kind=None):
  with db() as c:
   query='''SELECT s.*,f.name,m.role,m.bidder_id FROM material_sources s JOIN files f ON f.id=s.file_id JOIN document_metadata m ON m.file_id=s.file_id WHERE s.case_id=? AND s.revision=?''';args=[cid,rev]
   if kind:query+=' AND s.kind=?';args.append(kind)
+  version=c.execute('SELECT version FROM material_index_versions WHERE case_id=? AND revision=?',(cid,rev)).fetchone()
+  if version:
+   query+=" AND (s.kind!='text' OR COALESCE(json_extract(s.payload_json,'$.index_version'),'legacy-220')=?)";args.append(store.segment_profile())
   rows=c.execute(query+' ORDER BY s.file_id,s.rowid',args).fetchall()
  return [{**dict(r),'payload':json.loads(r['payload_json'])} for r in rows]
 

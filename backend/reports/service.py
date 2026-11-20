@@ -81,7 +81,7 @@ def snapshot(case_id,synthetic):
  if enabled():
   from backend.material_analysis.store import current,read_source,text,manifest,digest
   from backend.api.material_analysis import view
-  projection=view(case_id);risk_summary={k:projection[k] for k in ('summary','active_count','material_count','items','material_requests','status','deep_status','scope_notice','reviewed_exclusions','specified_results','investigation')}
+  projection=view(case_id);risk_summary={k:projection[k] for k in ('summary','active_count','material_count','pending_clue_count','pending_items','items','material_requests','status','deep_status','scope_notice','reviewed_exclusions','specified_results','investigation')}
   risk_summary['investigation']={k:projection['investigation'][k] for k in ('run_id','material_revision','status','label','summary','historical','published','conclusions','scope_notice') if k in projection['investigation']}
   # Reports include all pages, bound to the same projection snapshot.
   offset=projection['next_offset']
@@ -93,7 +93,7 @@ def snapshot(case_id,synthetic):
    for eid in item['evidence_ids']:
     if eid.startswith('material:'):
      source=read_source(case_id,eid);payload=source['payload'];evidence[eid]={'id':eid,'file_id':source['file_id'],'name':source['name'],'excerpt':text(case_id,eid),'source_location':payload.get('location') or {'page':payload.get('page'),'bbox':payload.get('bbox')}}
-  for item in [*risk_summary['items'],*risk_summary.get('specified_results',[]),*risk_summary.get('investigation',{}).get('conclusions',[])]:
+  for item in [*risk_summary['items'],*risk_summary.get('pending_items',[]),*risk_summary.get('specified_results',[]),*risk_summary.get('investigation',{}).get('conclusions',[])]:
    for eid in item['evidence_ids']:
     if eid in evidence:continue
     if eid.startswith('material:'):

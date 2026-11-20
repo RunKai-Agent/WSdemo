@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 import pypdfium2 as pdfium
+from .pdf_gate import PDFIUM_LOCK
 from openpyxl import load_workbook
 from PIL import Image, ImageOps, UnidentifiedImageError
 import warnings
@@ -43,51 +44,58 @@ def _merge_adjacent_pdf_fragments(blocks):
         merged.append(dict(block))
     return merged
 
-def parse_pdf(raw:bytes, progress=None) -> dict[str,Any]:
-    doc=pdfium.PdfDocument(raw)
-    if len(doc)>150: raise ValueError('PDF 超过 150 页')
-    pages=[];blocks=[]
+def parse_pdf(raw:bytes|Path, progress=None, *, committed=(), checkpoint=None) -> dict[str,Any]:
+    with PDFIUM_LOCK:
+        doc=pdfium.PdfDocument(raw)
+        total=len(doc)
+    from .limits import PDF_PAGES
+    pages=[item['page'] for item in committed];blocks=[block for item in committed for block in item['blocks']]
     try:
-        for i in range(len(doc)):
-            page=doc[i]; textpage=None
-            try:
-                w,h=page.get_size(); textpage=page.get_textpage(); text=textpage.get_text_bounded()
-                page_blocks=[]
-                if text.strip():
-                    # Text-layer pages may also contain raster images (e.g. a header plus a scan).
-                    # We do not assume the embedded image was covered by text extraction.
-                    has_images=any(getattr(obj,"type",None)==pdfium.raw.FPDF_PAGEOBJ_IMAGE for obj in page.get_objects())
-                    for k in range(textpage.count_rects()):
-                        rect=textpage.get_rect(k); value=textpage.get_text_bounded(*rect).strip()
-                        if value: page_blocks.append({'page':i+1,'bbox':_bbox(rect,w,h),'text':value,'method':'pdf_text','quality_flags':[]})
-                    page_blocks=_merge_adjacent_pdf_fragments(page_blocks)
-                    if not page_blocks:page_blocks.append({'page':i+1,'bbox':None,'text':text,'method':'pdf_text','quality_flags':['no_coordinates']})
-                else:
-                    if w<=0 or h<=0 or w*h*4>25000000: raise ValueError('扫描页面尺寸过大，无法安全识别')
-                    bitmap=page.render(scale=2)
-                    try:
-                        result=_recognize(bitmap.to_pil()); texts=result.txts or ();boxes=result.boxes
-                        for j,value in enumerate(texts):
-                            box=boxes[j]; xs=[float(pt[0])/(w*2) for pt in box];ys=[float(pt[1])/(h*2) for pt in box]
-                            box_norm=[max(0,min(1,min(xs))),max(0,min(1,min(ys))),max(0,min(1,max(xs))),max(0,min(1,max(ys)))]
-                            page_blocks.append({'page':i+1,'bbox':box_norm,'text':value,'method':'ocr','quality_flags':['verify_ocr']})
-                    finally: bitmap.close()
-                    text='\n'.join(x['text'] for x in page_blocks)
-                rotation=page.get_rotation()
-                if rotation:
-                    for block in page_blocks:
-                        block['bbox']=None
-                        block['quality_flags'].append('rotated_page_coordinates_unverified')
-                mixed=bool(text.strip() and any(b['method']=='pdf_text' for b in page_blocks) and has_images)
-                if mixed:
-                    for block in page_blocks:block['quality_flags'].append('mixed_pdf_image_unchecked')
-                pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'status':'partial' if mixed else ('ok' if text.strip() else 'no_text')})
-                blocks.extend(page_blocks)
-                if progress: progress(i+1,len(doc))
-            finally:
-                if textpage is not None: textpage.close()
-                page.close()
-    finally:doc.close()
+        if total>PDF_PAGES: raise ValueError('PDF 超过 300 页')
+        if len(pages)>total:raise ValueError('解析检查点无效')
+        for i in range(len(pages),total):
+            with PDFIUM_LOCK:
+                page=doc[i]; textpage=None
+                try:
+                    w,h=page.get_size(); textpage=page.get_textpage(); text=textpage.get_text_bounded()
+                    page_blocks=[]
+                    if text.strip():
+                        # Text-layer pages may also contain raster images (e.g. a header plus a scan).
+                        # We do not assume the embedded image was covered by text extraction.
+                        has_images=any(getattr(obj,"type",None)==pdfium.raw.FPDF_PAGEOBJ_IMAGE for obj in page.get_objects())
+                        for k in range(textpage.count_rects()):
+                            rect=textpage.get_rect(k); value=textpage.get_text_bounded(*rect).strip()
+                            if value: page_blocks.append({'page':i+1,'bbox':_bbox(rect,w,h),'text':value,'method':'pdf_text','quality_flags':[]})
+                        page_blocks=_merge_adjacent_pdf_fragments(page_blocks)
+                        if not page_blocks:page_blocks.append({'page':i+1,'bbox':None,'text':text,'method':'pdf_text','quality_flags':['no_coordinates']})
+                    else:
+                        if w<=0 or h<=0 or w*h*4>25000000: raise ValueError('扫描页面尺寸过大，无法安全识别')
+                        bitmap=page.render(scale=2,limit_image_cache=True)
+                        try:
+                            result=_recognize(bitmap.to_pil()); texts=result.txts or ();boxes=result.boxes
+                            for j,value in enumerate(texts):
+                                box=boxes[j]; xs=[float(pt[0])/(w*2) for pt in box];ys=[float(pt[1])/(h*2) for pt in box]
+                                box_norm=[max(0,min(1,min(xs))),max(0,min(1,min(ys))),max(0,min(1,max(xs))),max(0,min(1,max(ys)))]
+                                page_blocks.append({'page':i+1,'bbox':box_norm,'text':value,'method':'ocr','quality_flags':['verify_ocr']})
+                        finally: bitmap.close()
+                        text='\n'.join(x['text'] for x in page_blocks)
+                    rotation=page.get_rotation()
+                    if rotation:
+                        for block in page_blocks:
+                            block['bbox']=None
+                            block['quality_flags'].append('rotated_page_coordinates_unverified')
+                    mixed=bool(text.strip() and any(b['method']=='pdf_text' for b in page_blocks) and has_images)
+                    if mixed:
+                        for block in page_blocks:block['quality_flags'].append('mixed_pdf_image_unchecked')
+                    pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'status':'partial' if mixed else ('ok' if text.strip() else 'no_text')})
+                    blocks.extend(page_blocks)
+                    if checkpoint: checkpoint(i+1,total,pages[-1],page_blocks)
+                    if progress: progress(i+1,total)
+                finally:
+                    if textpage is not None: textpage.close()
+                    page.close()
+    finally:
+        with PDFIUM_LOCK:doc.close()
     return {'pages':pages,'blocks':blocks,'cells':[],'quality_flags':(['ocr_requires_review'] if any(b['method']=='ocr' for b in blocks) else [])+(['mixed_pdf_image_unchecked'] if any(p['status']=='partial' for p in pages) else [])}
 
 

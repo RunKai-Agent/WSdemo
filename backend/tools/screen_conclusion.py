@@ -13,7 +13,7 @@ def conclusion(screen,job,base_status,risk_count,material_count,incomplete=0,sta
  if base_status!='completed' or job.get('status')!='completed' or not screen.get('results'):return value
  if risk_count or presentation.get('issue_count',0):return {**value,'state':'risk','title':'初筛已发现风险线索'}
  if material_count:return {**value,'state':'needs_materials','title':'仍有必要材料需要补充或确认'}
- if pending:return {**value,'state':'pending_review','title':'仍有对应内容需要深度调查'}
+ if pending:return {**value,'state':'pending_review','title':'仍有事项需要人工复核或深度调查'}
  if any(r.get('source_valid') is False for r in presentation.get('candidate_records',[])):return {**value,'title':'部分原文暂不可核验，初筛结论尚不完整'}
  if any(r.get('quality_unverified') for r in presentation.get('candidate_records',[])):return {**value,'title':'部分识别文字尚未核验，初筛结论尚不完整'}
  if incomplete:return {**value,'title':'部分来源暂不可核验，初筛结论尚不完整'}

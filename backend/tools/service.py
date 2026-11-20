@@ -244,7 +244,7 @@ def _assemble_screen(case_id, text_results=None):
   if not a['lot_id'] or not b['lot_id'] or a['lot_id']!=b['lot_id']:
    results.append(ToolResult(status='needs_input',tool='analyze_quote_pattern',inputs={'a':a['id'],'b':b['id']},warnings=['报价材料标段未确认或不一致，未进行报价比较']).model_dump());continue
   ra,wa=quote_rows(a);rb,wb=quote_rows(b);counter=quote_counterevidence(case_id);ra=apply_quote_counterevidence(ra,counter);rb=apply_quote_counterevidence(rb,counter);r=cached_result('analyze_quote_pattern',[ra,rb],revision,context={'a':party(a),'b':party(b)});r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);results.append(r.model_dump())
- if any(d.get('kind') in ('.pdf','.xlsx','.docx') for d in bids):results.append(compare_file_metadata(case_id,bids,revision).model_dump())
+ if any(d.get('kind') in ('.pdf','.xlsx','.docx','.doc') for d in bids):results.append(compare_file_metadata(case_id,bids,revision,[d for d in docs if d['role']=='tender_template']).model_dump())
  if bids:
   names=confirmed_company_names(case_id,docs)
   company=inspect_company_mentions(bids,names,revision);company.evidence_ids=sorted({eid for f in company.findings_candidates+company.exclusions for eid in f.get('evidence_ids',[])})

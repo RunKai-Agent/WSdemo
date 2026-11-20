@@ -1,24 +1,74 @@
 """Bounded extraction of document-declared metadata, never OS/network provenance."""
-import io, zipfile
+import io, zipfile, unicodedata
+from pathlib import Path
 from datetime import datetime, date
 from pypdf import PdfReader
 from openpyxl import load_workbook
 
-METADATA_VERSION='s7-metadata-1'
+METADATA_VERSION='s7-metadata-2-authors'
 PDF_FIELDS={'author':'/Author','creator':'/Creator','producer':'/Producer','title':'/Title','creation_time':'/CreationDate','modification_time':'/ModDate'}
 XLSX_FIELDS={'author':'creator','last_modified_by':'lastModifiedBy','title':'title','created':'created','modified':'modified'}
 
-def extract_file_metadata(raw:bytes,extension:str):
- if len(raw)>15*1024*1024:raise ValueError('文件超过15 MB')
+DEFAULT_AUTHORS={'anonymous','unknown','none','null','n/a','admin','administrator','user','用户','匿名','未知','作者','default','microsoft office user','windows user','python-openpyxl','wps','wps office','microsoft word','office','administrator user'}
+
+def author_key(value):
+ normalized=' '.join(unicodedata.normalize('NFKC',str(value or '')).split()).casefold()
+ return normalized if normalized and normalized not in DEFAULT_AUTHORS else ''
+
+def _author_status(result):
+ fields=result['fields']; sources=result.get('author_sources',[])
+ values={author_key(x['value']) for x in sources if author_key(x['value'])}
+ if len(values)>1 or (len(sources)>1 and len({str(x['value']).strip().casefold() for x in sources})>1 and any(not author_key(x['value']) for x in sources)):
+  result['author_status']='conflict';result['warnings'].append('PDF Info 与 XMP 作者不一致，保留原值待人工核验')
+ elif values:
+  result['author_status']='valid'
+  if 'author' not in fields or not author_key(fields['author']['value']):
+   fields['author']=next(x for x in sources if author_key(x['value']))
+ else:
+  result['author_status']='default' if sources else 'missing'
+
+def extract_file_metadata(raw:bytes|Path,extension:str):
+ if (raw.stat().st_size if isinstance(raw,Path) else len(raw))>(100 if extension=='.pdf' else 15)*1024*1024:raise ValueError('文件超过允许大小')
  result={'parser_version':METADATA_VERSION,'format':extension,'fields':{},'warnings':['元数据可被修改，不能单独证明制作人','IP与上传记录未接入']}
  try:
   if extension=='.pdf':
-   reader=PdfReader(io.BytesIO(raw),strict=False)
-   if reader.is_encrypted:raise ValueError('PDF 已加密')
-   source=reader.metadata or {}
-   for label,key in PDF_FIELDS.items():
-    value=source.get(key)
-    if value is not None and str(value).strip():result['fields'][label]={'value':str(value)[:2000],'location':'PDF Info '+key}
+   with (raw.open('rb') if isinstance(raw,Path) else io.BytesIO(raw)) as stream:
+    reader=PdfReader(stream,strict=False)
+    if reader.is_encrypted:raise ValueError('PDF 已加密')
+    source=reader.metadata or {}
+    for label,key in PDF_FIELDS.items():
+     value=source.get(key)
+     if value is not None and str(value).strip():result['fields'][label]={'value':str(value)[:2000],'location':'PDF Info '+key}
+    authors=[]
+    if 'author' in result['fields']:authors.append(result['fields']['author'])
+    try:
+     xmp=reader.xmp_metadata
+     for value in (xmp.dc_creator or []) if xmp else []:
+      if str(value).strip():authors.append({'value':str(value)[:2000],'location':'PDF XMP dc:creator'})
+    except Exception:result['warnings'].append('PDF XMP 作者无法读取');result['author_read_error']=True
+    result['author_sources']=authors
+  elif extension=='.doc':
+   import olefile
+   with olefile.OleFileIO(io.BytesIO(raw)) as doc:
+    if not doc.exists('WordDocument'):raise ValueError('不是有效的旧版 Word 原件')
+    with doc.openstream('WordDocument') as stream:
+     header=stream.read(12)
+    if len(header)<12 or int.from_bytes(header[10:12],'little')&0x0100:
+     raise ValueError('旧版 Word 已加密或文件损坏')
+    if not doc.exists('\x05SummaryInformation'):
+     result['warnings'].append('原始 DOC 无 SummaryInformation 属性')
+    else:
+     meta=doc.get_metadata()
+     encoding={1200:'utf-16-le',1201:'utf-16-be'}.get(meta.codepage,'cp'+str(meta.codepage or 1252))
+     for label,attr,pid in [('author','author',4),('last_modified_by','last_saved_by',8),('creator','creating_application',18)]:
+      value=getattr(meta,attr,None)
+      if isinstance(value,bytes):
+       try:value=value.decode(encoding,errors='strict')
+       except (UnicodeError,LookupError):
+        result['warnings'].append('DOC 属性编码无法确认：'+label)
+        if label=='author':result['author_read_error']=True
+        continue
+      if value and str(value).strip():result['fields'][label]={'value':str(value)[:2000],'location':f'DOC SummaryInformation PIDSI_{"AUTHOR" if pid==4 else "LASTAUTHOR" if pid==8 else "APPNAME"}'}
   elif extension=='.docx':
    from .docx_parser import safe_zip,xml_read
    with safe_zip(raw) as archive:
@@ -41,5 +91,8 @@ def extract_file_metadata(raw:bytes,extension:str):
    result['status']='not_supported';result['warnings'].append('该格式未实现元数据读取');return result
  except ValueError:raise
  except Exception as e:raise ValueError('文件元数据无法读取') from e
+ result.setdefault('author_sources',[result['fields']['author']] if 'author' in result['fields'] else [])
+ _author_status(result)
+ if result.get('author_read_error'):result['author_status']='unreadable'
  result['status']='ok' if result['fields'] else 'unknown'
  return result
