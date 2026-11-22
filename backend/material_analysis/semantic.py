@@ -31,6 +31,20 @@ def _tokenize(text,vocab):
   tokens.extend(parts)
  return [vocab['[CLS]'],*tokens[:254],vocab['[SEP]']]
 
+def cached_embeddings(texts):
+ """Read existing vectors without loading the model or inferring missing rows."""
+ hashes={hashlib.sha256(t.encode()).hexdigest():t for t in texts}
+ values={}
+ keys=list(hashes)
+ with db() as c:
+  for start in range(0,len(keys),400):
+   batch=keys[start:start+400]
+   placeholders=','.join('?' for _ in batch)
+   for key,row in c.execute(f'SELECT text_hash,vector FROM material_vectors WHERE model_key=? AND text_hash IN ({placeholders})',(MODEL_KEY,*batch)):
+    values[hashes[key]]=np.frombuffer(row,dtype=np.float32)
+ return values
+
+
 def embeddings(texts,check=lambda:None):
  if not texts:return np.empty((0,512),dtype=np.float32)
  root=directory().resolve()

@@ -24,7 +24,7 @@ def rules_key():
  from backend.tools.history_patterns import VERSION as history_version
  from backend.tools.s8_identity import VERSION as identity_version
  from backend.ingestion.file_metadata import METADATA_VERSION
- return digest([business_version,history_version,identity_version,METADATA_VERSION,'s9-jobs-v9-author-and-anchors',normalization,fingerprints,exact,rule_config(),str(THRESHOLD)])
+ return digest([business_version,history_version,identity_version,METADATA_VERSION,'s9-jobs-v10-doc-author-codepage',normalization,fingerprints,exact,rule_config(),str(THRESHOLD)])
 
 def snapshot(c,case_id):
  if not c.execute('SELECT 1 FROM cases WHERE id=? AND NOT EXISTS (SELECT 1 FROM deleted_cases WHERE case_id=?)',(case_id,case_id)).fetchone():raise LookupError('项目不存在')

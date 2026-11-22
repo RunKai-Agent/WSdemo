@@ -59,7 +59,8 @@ def extract_file_metadata(raw:bytes|Path,extension:str):
      result['warnings'].append('原始 DOC 无 SummaryInformation 属性')
     else:
      meta=doc.get_metadata()
-     encoding={1200:'utf-16-le',1201:'utf-16-be'}.get(meta.codepage,'cp'+str(meta.codepage or 1252))
+     codepage=(meta.codepage & 0xffff) if meta.codepage is not None else 1252
+     encoding={1200:'utf-16-le',1201:'utf-16-be',65001:'utf-8'}.get(codepage,f'cp{codepage}')
      for label,attr,pid in [('author','author',4),('last_modified_by','last_saved_by',8),('creator','creating_application',18)]:
       value=getattr(meta,attr,None)
       if isinstance(value,bytes):

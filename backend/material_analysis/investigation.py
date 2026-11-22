@@ -6,7 +6,10 @@ from backend.agent.hypotheses import Hypothesis
 
 def search(cid,query='',offset=0):
  job=jobs.get(cid);sources=index.items(cid,job['revision'],'text')
- if query:
+ if query and store.segment_profile()!='legacy-220' and os.getenv('BIAOZHENG_RETRIEVAL')!='baseline':
+  from .retrieval import rank
+  sources=rank(cid,job['revision'],sources,query)
+ elif query:
   terms=[t.strip() for t in re.split(r'[,，;；\n、]+',query) if t.strip()]
   lexical=[x for x in sources if any(t in x['payload'].get('retrieval_text',x['payload']['text']) or t in x['name'] for t in terms)]
   lexical_ids={x['id'] for x in lexical}

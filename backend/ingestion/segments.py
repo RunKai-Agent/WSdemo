@@ -5,6 +5,7 @@ import unicodedata
 
 MAX_CHARS = 180
 MODEL_BODY_LIMIT = 254
+FORMULA = re.compile(r'\d+(?:\.\d+)?\s*[×*＊]\s*\d+(?:\.\d+)?\s*[=＝]\s*\d+(?:\.\d+)?')
 SENTENCE_END = re.compile(r'[。！？；\n]+|(?<!\d)[.!?](?!\d)')
 
 
@@ -15,11 +16,12 @@ def token_upper_bound(text):
                unicodedata.normalize('NFD', text.lower()) if not ch.isspace())
 
 
-def segments(text, limit=MAX_CHARS, *, table_row=False):
+def segments(text, limit=MAX_CHARS, *, table_row=False, keep_formulas=True):
     """Prefer original paragraphs and sentences, retaining exact offsets."""
     if not 1 <= limit <= 256:
         raise ValueError('invalid segment limit')
     boundaries = [m.end() for m in SENTENCE_END.finditer(text)] + [len(text)]
+    formulas = [(m.start(),m.end()) for m in FORMULA.finditer(text)] if keep_formulas else []
     start = 0
     while start < len(text):
         stop = min(start + limit, len(text))
@@ -33,6 +35,13 @@ def segments(text, limit=MAX_CHARS, *, table_row=False):
                 cut=max(text.rfind(c,start+limit//2,stop) for c in '，、,：: \t')
                 if cut>=start+limit//2:
                     stop=cut+1
+        for left,right in formulas:
+            if left < stop < right:
+                if left > start:
+                    stop=left
+                elif right-start <= 256 and token_upper_bound(text[start:right])<=MODEL_BODY_LIMIT:
+                    stop=right
+                break
         if text[start:stop].strip():
             yield start,text[start:stop]
         start=stop

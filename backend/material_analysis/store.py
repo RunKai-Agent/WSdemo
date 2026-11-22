@@ -4,10 +4,11 @@ import hashlib,json,time,uuid
 from collections import OrderedDict
 from pathlib import Path
 from backend.db import db
-VERSION='material-analysis-v7-structure-segments'
+VERSION='material-analysis-v8-structure-segments'
 def segment_profile():
  import os
- return 'legacy-220' if os.getenv('BIAOZHENG_SEGMENTATION')=='legacy' else VERSION
+ profile=os.getenv('BIAOZHENG_SEGMENTATION')
+ return {'legacy':'legacy-220','structure-v7':'material-analysis-v7-structure-segments'}.get(profile,VERSION)
 _file_checks=OrderedDict()
 def file_valid(path,sha):
  try:

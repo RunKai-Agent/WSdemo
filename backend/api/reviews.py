@@ -19,14 +19,15 @@ def case_findings(case_id:str,status:str='',subject:str=''):
  from backend.tools.source_verification import session
  with session():return _case_findings(case_id,status,subject)
 
-def _case_findings(case_id,status='',subject=''):
+def _case_findings(case_id,status='',subject='',*,current_result=None):
  with db() as c:
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
   if not rev:raise HTTPException(404,'项目不存在')
   rows=c.execute('''SELECT f.id AS finding_id,f.kind,v.* FROM case_findings f JOIN case_finding_versions v ON v.id=(SELECT vv.id FROM case_finding_versions vv WHERE vv.finding_id=f.id ORDER BY vv.material_revision DESC LIMIT 1) WHERE f.case_id=? ORDER BY v.created_at DESC,f.id''',(case_id,)).fetchall()
-  recent=c.execute('SELECT result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
-  from backend.s9.payloads import loads_snapshot
-  current_result=loads_snapshot(recent[0]) if recent else {}
+  if current_result is None:
+   recent=c.execute('SELECT result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
+   from backend.s9.payloads import loads_snapshot
+   current_result=loads_snapshot(recent[0]) if recent else {}
   current_contract=current_result.get('contract_version')
   from backend.agent.assessment_updates import latest as latest_assessment
   investigated=latest_assessment(case_id,rev['revision'],current_result.get('snapshot_key'))

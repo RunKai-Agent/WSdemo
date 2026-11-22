@@ -30,3 +30,18 @@ class PresentationTests(unittest.TestCase):
  def test_specific_imported_subject_is_a_clue_not_hidden_warning(self):
   obs={'id':'s','tool':'screen_bid_handlers','status':'needs_investigation','subjects':['甲','乙'],'candidate':{'relation':'shared_account_needs_review'},'evidence_ids':['s1','s2']}
   value=summarize(self.snapshot(observations=[obs]));self.assertEqual(value['issue_count'],0);self.assertEqual(value['clue_count'],1);self.assertIn('相同账号',value['clues'][0]['summary'])
+
+ def test_formula_only_qualifies_text_match_when_inside_the_match(self):
+  ordinary='临时排水采用现场通用组织措施。'
+  formula='68.5×37.2=2548.70'
+  excerpt=ordinary+formula
+  sources={ref:{'excerpt':excerpt,'bidder_id':bidder,'file_id':ref} for ref,bidder in [('a','甲'),('b','乙')]}
+  group={'tool':'compare_documents','status':'ok','contract':{'parties':[
+   {'file_id':ref,'bidder':row['bidder_id'],'lot_id':'L'} for ref,row in sources.items()]}}
+  def presentation(text):
+   item={'left':'a','right':'b','left_span':[0,len(text)],'right_span':[0,len(text)],'text':text}
+   return summarize(self.snapshot([{**group,'findings_candidates':[item]}]),sources.get)
+  self.assertEqual(presentation(ordinary)['clue_count'],0)
+  grounded=presentation(excerpt)
+  self.assertEqual(grounded['clue_count'],1)
+  self.assertTrue(grounded['clues'][0]['fact_key'])

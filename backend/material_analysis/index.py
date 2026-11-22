@@ -35,8 +35,8 @@ def build(cid,check=lambda:None):
       store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'location':block['location'],'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
   for block,context,refs in (contextual_blocks(d) if profile!='legacy-220' else []):
    check();text=block['text']
-   for offset,part in segments(text,table_row=bool(block.get('layout',{}).get('table_id'))):
-    store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'end':offset+len(part),'location':block['location'],'layout':block.get('layout',{}),'retrieval_text':retrieval_text(part,context),'index_version':store.VERSION,'context_sources':refs,'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
+   for offset,part in segments(text,table_row=bool(block.get('layout',{}).get('table_id')),keep_formulas=profile==store.VERSION):
+    store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'end':offset+len(part),'location':block['location'],'layout':block.get('layout',{}),'retrieval_text':retrieval_text(part,context),'index_version':profile,'context_sources':refs,'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
   if any(b.get('method')=='ocr' or any('ocr' in flag.lower() for flag in b['location'].get('quality_flags',[])) for b in d['blocks']):coverage['warnings'].append('含OCR识别内容；共同短字差异须回看原图，不能直接当作共同错误。')
   path=Path(database.DATA_DIR)/file['id']
   if path.is_symlink() or not path.is_file() or file_hash(path)!=file['sha']:raise ValueError('invalid_evidence_reference')
@@ -114,7 +114,11 @@ def items(cid,rev,kind=None):
   if kind:query+=' AND s.kind=?';args.append(kind)
   version=c.execute('SELECT version FROM material_index_versions WHERE case_id=? AND revision=?',(cid,rev)).fetchone()
   if version:
-   query+=" AND (s.kind!='text' OR COALESCE(json_extract(s.payload_json,'$.index_version'),'legacy-220')=?)";args.append(store.segment_profile())
+   profile=store.segment_profile()
+   exists=c.execute("SELECT 1 FROM material_sources WHERE case_id=? AND revision=? AND kind='text' AND COALESCE(json_extract(payload_json,'$.index_version'),'legacy-220')=? LIMIT 1",(cid,rev,profile)).fetchone()
+   if not exists and profile==store.VERSION:
+    profile=version[0]
+   query+=" AND (s.kind!='text' OR COALESCE(json_extract(s.payload_json,'$.index_version'),'legacy-220')=?)";args.append(profile)
   rows=c.execute(query+' ORDER BY s.file_id,s.rowid',args).fetchall()
  return [{**dict(r),'payload':json.loads(r['payload_json'])} for r in rows]
 

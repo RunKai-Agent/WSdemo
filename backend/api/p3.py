@@ -32,12 +32,64 @@ def run_screen(case_id:str):
  except InterruptedError as exc:raise HTTPException(409,str(exc))
  return result
 
+@router.get('/api/cases/{case_id}/screen/workbench')
+def screen_workbench(case_id:str):
+ """Read the published header without deserializing details or text catalogs."""
+ from backend.s9.jobs import rules_key
+ with db() as c:
+  rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=? AND NOT EXISTS(SELECT 1 FROM deleted_cases WHERE case_id=?)',(case_id,case_id)).fetchone()
+  if not rev:raise HTTPException(404,'项目不存在')
+  row=c.execute("""SELECT s.material_revision,s.snapshot_key,j.rules_key
+   FROM screen_runs s LEFT JOIN s9_publications p ON p.screen_id=s.id LEFT JOIN s9_jobs j ON j.id=p.job_id
+   WHERE s.case_id=? ORDER BY s.rowid DESC LIMIT 1""",(case_id,)).fetchone()
+  if not row:return {'result':None,'stale':False}
+  history=c.execute("""SELECT 1 FROM case_finding_versions v
+    WHERE v.case_id=? AND (v.material_revision<>? OR EXISTS(SELECT 1 FROM finding_reviews r WHERE r.version_id=v.id)) LIMIT 1""",(case_id,rev[0])).fetchone()
+ stale=row['material_revision']!=rev[0] or bool(row['rules_key'] and row['rules_key']!=rules_key())
+ from backend.api.material_analysis import _summary_identity
+ from backend.material_analysis.store import digest
+ return {'stale':stale,'summary_token':digest(_summary_identity(case_id)),'result':{'case_id':case_id,'material_revision':row['material_revision'],
+  'snapshot_key':row['snapshot_key'],'assessment':{},'has_history':bool(history),'stale':stale,'summary_only':True}}
+
+@router.get('/api/cases/{case_id}/screen/records')
+def screen_records(case_id:str,offset:int=0,tool:str='',snapshot_key:str=''):
+ if offset<0:raise HTTPException(422,'分页范围无效')
+ current=read_screen(case_id,reuse_presentation=True)
+ result=current['result']
+ if not result:return {'items':[],'total':0,'tools':[]}
+ if snapshot_key and snapshot_key!=result.get('snapshot_key'):raise HTTPException(409,'初筛结果已更新，请重试')
+ groups=result.get('results',[])
+ matches=[(i,g) for i,g in enumerate(groups) if not tool or g['tool']==tool]
+ items=[]
+ for i,g in matches[offset:offset+6]:
+  metrics={k:v for k,v in g.get('metrics',{}).items() if k not in ('source_blocks','match_catalogs')}
+  items.append({**g,'metrics':metrics,'original_group_index':i})
+ indices={g['original_group_index'] for g in items}
+ presentation=result.get('presentation') or {}
+ from backend.api.reviews import _case_findings
+ from backend.tools.source_verification import session
+ kinds={g['tool'] for g in items}
+ refs={ref for g in items for ref in g.get('evidence_ids',[])}
+ with session():
+  findings=[{**{key:f[key] for key in ('id','kind','finding_id','evidence_ids','stale','reviews')},
+             'detail':{key:f['detail'][key] for key in ('id','content_group_id','relation','field','kind') if key in f['detail']}}
+            for f in _case_findings(case_id,current_result=result)['findings']
+            if f['kind'] in kinds and refs.intersection(f['evidence_ids'])]
+ return {'findings':findings,'snapshot_key':result.get('snapshot_key'),'items':items,'total':len(matches),'tools':list(dict.fromkeys(g['tool'] for g in groups)),
+  'warnings':result.get('warnings',[]),'notice':result.get('notice'),'presentation':{
+   'candidate_records':[r for r in presentation.get('candidate_records',[]) if r.get('group_index') in indices],
+   'person_tasks':presentation.get('person_tasks',[])}}
+
 @router.get('/api/cases/{case_id}/screen/latest')
 def latest_screen(case_id:str):
+ return read_screen(case_id)
+
+def read_screen(case_id:str,*,reuse_presentation=False):
  with db() as c:
   if not c.execute('SELECT 1 FROM cases WHERE id=?',(case_id,)).fetchone():raise HTTPException(404,'项目不存在')
   row=c.execute('SELECT id,result_json FROM screen_runs WHERE case_id=? ORDER BY rowid DESC LIMIT 1',(case_id,)).fetchone()
   rev=c.execute('SELECT revision FROM case_revisions WHERE case_id=?',(case_id,)).fetchone()
+  reviewed=c.execute('SELECT 1 FROM case_finding_versions v JOIN finding_reviews r ON r.version_id=v.id WHERE v.case_id=? AND v.material_revision=? LIMIT 1',(case_id,rev[0])).fetchone() if reuse_presentation and rev else None
   publication=c.execute('SELECT j.rules_key FROM s9_publications p JOIN s9_jobs j ON j.id=p.job_id WHERE p.screen_id=?',(row['id'],)).fetchone() if row else None
  if not row:return {'result':None,'stale':False}
  from backend.s9.jobs import rules_key
@@ -46,7 +98,8 @@ def latest_screen(case_id:str):
  investigated=latest_assessment(case_id,result['material_revision'],result.get('snapshot_key'))
  if investigated:result['assessment']=investigated
  from backend.tools.operator_details import present
- if result.get('assessment'):result['presentation']=present(result)
+ from backend.tools.screen_presentation import VERSION as presentation_version
+ if result.get('assessment') and (not reuse_presentation or investigated or reviewed or (result.get('presentation') or {}).get('version')!=presentation_version):result['presentation']=present(result)
  return {'result':result,'stale':not rev or result['material_revision']!=rev['revision'] or bool((result.get('input_rules_key') or (publication['rules_key'] if publication else None)) and (result.get('input_rules_key') or publication['rules_key'])!=rules_key())}
 
 @router.get('/api/cases/{case_id}/evidence/{evidence_id}')

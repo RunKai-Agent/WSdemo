@@ -8,7 +8,7 @@ export class ScreenJobs {
  active(){return this.job && (['queued','running'].includes(this.job.status)||this.job.material_check?.pending)}
  private clear(){if(this.timer)clearTimeout(this.timer);this.timer=null}
  dispose(){++this.generation;this.clear();this.job=null}
- async restore(caseId:string,notify=true){const generation=++this.generation;this.clear();this.caseId=caseId;this.job=null;const job=await this.api(`/api/cases/${caseId}/screen/jobs/latest`);if(generation!==this.generation)return;this.job=job;if(notify)this.changed();if(this.active())this.schedule(generation)}
+ async restore(caseId:string,notify=true,signal?:AbortSignal){const generation=++this.generation;this.clear();this.caseId=caseId;this.job=null;const job=await this.api(`/api/cases/${caseId}/screen/jobs/latest`,{signal});if(generation!==this.generation)return;this.job=job;if(notify)this.changed();if(this.active())this.schedule(generation)}
  async start(caseId:string){
   if(this.caseId===caseId&&this.active())return;
   const generation=++this.generation;this.clear();this.caseId=caseId;
@@ -25,7 +25,7 @@ export class ScreenJobs {
    const job=await this.api(`/api/cases/${caseId}/screen/jobs/${id}`);
    if(generation!==this.generation)return;
    this.job=job;this.changed();
-   if(job.result_available&&this.loadedResult!==`${id}:${job.material_check?.status||''}`){const result=await this.api(`/api/cases/${caseId}/screen/jobs/${id}/result`);if(generation!==this.generation)return;await this.finished(result);this.loadedResult=`${id}:${job.material_check?.status||''}`}
+   if(job.result_available&&this.loadedResult!==`${id}:${job.material_check?.status||''}`){const value=await this.api(`/api/cases/${caseId}/screen/workbench`);if(generation!==this.generation)return;if(value.result)await this.finished(value.result);this.loadedResult=`${id}:${job.material_check?.status||''}`}
    this.changed();if(this.active())this.schedule(generation);
   }catch(error){if(generation===this.generation){this.failed(String(error));this.schedule(generation)}}
  }

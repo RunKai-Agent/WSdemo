@@ -50,6 +50,42 @@ class RectificationTests(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         return response.json()[0]
 
+    @unittest.skipUnless(Path('/usr/bin/textutil').is_file(),'macOS Word 97 文件生成器不可用')
+    def test_legacy_word_utf8_author(self):
+        import subprocess
+        source=self.root/'author.txt';source.write_text('Declared author fixture')
+        original=self.root/'author.doc'
+        subprocess.run(['/usr/bin/textutil','-convert','doc','-author','整改核验作者 A',
+                        '-output',str(original),str(source)],check=True)
+        result=extract_file_metadata(original.read_bytes(),'.doc')
+        self.assertEqual(result['author_status'],'valid')
+        self.assertEqual(result['fields']['author']['value'],'整改核验作者 A')
+        self.assertIn('PIDSI_AUTHOR',result['fields']['author']['location'])
+
+    def test_workbench_header_and_record_pagination(self):
+        self.client.post(f'/api/cases/{self.cid}/files',
+                         files={'files':('材料.txt','招标正文内容'.encode(),'text/plain')})
+        snapshot=self.client.post(f'/api/cases/{self.cid}/screen').json()
+        base=f'/api/cases/{self.cid}/screen/'
+        with patch('backend.api.p3.loads_snapshot',side_effect=AssertionError('large snapshot read')):
+            header=self.client.get(base+'workbench').json()['result']
+        self.assertEqual(header['snapshot_key'],snapshot['snapshot_key'])
+        self.assertNotIn('results',header)
+        first=self.client.get(base+'records',params={'snapshot_key':header['snapshot_key']}).json()
+        second=self.client.get(base+'records',params={'snapshot_key':header['snapshot_key'],'offset':6}).json()
+        self.assertEqual(first['total'],len(snapshot['results']))
+        self.assertEqual(len(first['items']),min(6,first['total']))
+        self.assertEqual([x['original_group_index'] for x in second['items']],
+                         list(range(6,min(12,first['total']))))
+        self.assertEqual(self.client.get(base+'records',params={'snapshot_key':'old'}).status_code,409)
+
+    def test_formula_retained_at_segment_boundary(self):
+        expression='68.5 × 37.2 = 2548.70'
+        document='无缝正文'*10+expression+'其余条款不适用。'
+        values=list(segments(document,limit=45))
+        self.assertEqual(''.join(value for _,value in values),document)
+        self.assertTrue(any(expression in value for _,value in values))
+
     def test_pdf_preview_exact_hit_and_case_scope(self):
         from backend.tools.service import load_case,set_metadata
         value=self.enqueue(pdf_text())

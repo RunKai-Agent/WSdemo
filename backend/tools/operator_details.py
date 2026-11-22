@@ -58,19 +58,30 @@ def cover_context(snapshot,lookup):
    if block.get('source'):refs[block['source']]=True
  return '\n'.join(row['excerpt'] for ref in refs if (row:=lookup(ref))) if declared else None
 
-def specific_text_anomaly(group,item,records,context,template_docs):
+def specific_text_anomaly(group,item,records,template_docs):
  # Repetition alone is an observation. Keep concrete, source-bound anomalies
  # in the same queue that drives the headline and Agent tasks.
- if any(not record for record in records):return False
+ if any(not record for record in records):return None
  texts=[r.get('excerpt','') for r in records]
- if not any(re.search(r'\d\s*[×*].*[=＝]|本次.*(?:编制|落款|项目经理|技术负责人|保证金)|证件编号|身份编号|付款账户|^(?:项目名称|项目编号|标段编号|规范编号)\s*[:：]',t) for t in texts):return False
- from backend.material_analysis.adjudication import judge
+ if not any(re.search(r'\d\s*[×*].*[=＝]|本次.*(?:编制|落款|项目经理|技术负责人|保证金)|证件编号|身份编号|付款账户|^(?:项目名称|项目编号|标段编号|规范编号)\s*[:：]',t) for t in texts):return None
+ from backend.material_analysis.adjudication import CALCULATION,judge
  docs=[]
  for record in records:
   if not record.get('bidder_id') or not record.get('file_id'):continue
   docs.append({'ref':record.get('source',''),'file_id':record['file_id'],'role':'bid','bidder':record['bidder_id'],'lot':next((p.get('lot_id','') for p in group.get('contract',{}).get('parties',[]) if p.get('file_id')==record['file_id']),''),'text':record['excerpt'],'quality':record.get('quality_flags',[])})
- if not docs or any(not d['lot'] for d in docs):return False
- return judge([*docs,*template_docs()],scope='single')['decision']=='risk'
+ if not docs or any(not d['lot'] for d in docs):return None
+ decision=judge([*docs,*template_docs()],scope='single')
+ if decision['decision']!='risk':return None
+ if calculation:=decision.get('calculation'):
+  excerpts={r['source']:r['excerpt'] for r in records}
+  for side in ('left','right'):
+   spans=item.get(side+'_sources') or []
+   if not spans and item.get(side+'_span') and item.get(side):
+    start,end=item[side+'_span']
+    spans=[{'source':item[side],'start':start,'end':end}]
+   matched=''.join(excerpts.get(span['source'],'')[span['start']:span['end']] for span in spans) if spans else item.get('text','')
+   if tuple(calculation) not in {m.groups() for m in CALCULATION.finditer(matched)}:return None
+ return decision['fact_key']
 
 def details(snapshot,lookup=None,reviews=None):
  lookup=lookup or (lambda eid:None)
@@ -102,9 +113,10 @@ def details(snapshot,lookup=None,reviews=None):
    review=reviews.get(item.get('content_group_id') if g['tool']=='compare_documents' else review_key(g['tool'],item),{})
    if obs.get('issue_id'):review=reviews.get('issue:'+obs['issue_id'],review)
    decision=review.get('decision')
-   specific=g['tool']!='compare_documents' or specific_text_anomaly(g,item,records,context,template_docs)
+   fact_key=specific_text_anomaly(g,item,records,template_docs) if g['tool']=='compare_documents' else None
+   specific=g['tool']!='compare_documents' or bool(fact_key)
    category='excluded' if decision=='excluded' else 'clue' if decision in ('confirmed','needs_more') else 'explained' if explained else 'issue' if obs.get('status')=='supported_for_review' else 'general' if general else 'clue' if item.get('manual_author_review') else 'observation' if item.get('support_only') else 'clue' if specific else 'observation'
-   rows.append({'id':oid,'tool':g['tool'],'group_index':gi,'candidate_index':ci,'category':category,'manual_review':review,'source_valid':bool(records) and all(records) if g['tool']=='compare_documents' else None,'quality_unverified':any(r and any('ocr' in q.lower() or 'unverified' in q.lower() for q in r.get('quality_flags',[])) for r in records) if g['tool']=='compare_documents' else False,'reason':('人工排除：'+review.get('note','')) if decision=='excluded' else '调查已有正常解释' if explained else '本段相同内容仅涉及材料标题、项目基本信息或投标人字段，不含实质方案内容' if general else '文件声明作者一致，待人工核对原件属性与模板来源' if item.get('manual_author_review') else '仅记录相同正文，现有依据未形成具体风险线索；原文仍可供深度调查检索' if category=='observation' else '存在具体异常对应，需调查正常解释及相关出处' if g['tool']=='compare_documents' else '','evidence_ids':sources,'summary':(str(item.get('length',len(item.get('text',''))))+'字相同正文') if g['tool']=='compare_documents' else item.get('title') or item.get('interpretation') or item.get('reason') or '记录存在关联','excerpt':item.get('text',''),'subjects':[p.get('bidder','') for p in g.get('contract',{}).get('parties',[])]})
+   rows.append({'id':oid,'tool':g['tool'],'group_index':gi,'candidate_index':ci,'category':category,'fact_key':fact_key,'manual_review':review,'source_valid':bool(records) and all(records) if g['tool']=='compare_documents' else None,'quality_unverified':any(r and any('ocr' in q.lower() or 'unverified' in q.lower() for q in r.get('quality_flags',[])) for r in records) if g['tool']=='compare_documents' else False,'reason':('人工排除：'+review.get('note','')) if decision=='excluded' else '调查已有正常解释' if explained else '本段相同内容仅涉及材料标题、项目基本信息或投标人字段，不含实质方案内容' if general else '文件声明作者一致，待人工核对原件属性与模板来源' if item.get('manual_author_review') else '仅记录相同正文，现有依据未形成具体风险线索；原文仍可供深度调查检索' if category=='observation' else '存在具体异常对应，需调查正常解释及相关出处' if g['tool']=='compare_documents' else '','evidence_ids':sources,'summary':(str(item.get('length',len(item.get('text',''))))+'字相同正文') if g['tool']=='compare_documents' else item.get('title') or item.get('interpretation') or item.get('reason') or '记录存在关联','excerpt':item.get('text',''),'subjects':[p.get('bidder','') for p in g.get('contract',{}).get('parties',[])]})
   if g['tool'] not in ('screen_bid_handlers','screen_management_members'):continue
   for x in g.get('exclusions',[]):
    if x.get('relation')=='identifier_conflict':continue

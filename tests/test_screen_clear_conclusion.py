@@ -63,6 +63,7 @@ class CoverClassificationTests(unittest.TestCase):
   s=self.snapshot();s['presentation']=summarize(s,lambda eid:{'excerpt':'项目名称：道路工程'},{'x':{'decision':'confirmed'}})
   self.assertEqual(s['presentation']['clue_count'],1);self.assertTrue(build(s))
   s=self.snapshot();s['results'][0]['contract']={'parties':[{'side':'a','bidder':'甲','file_id':'f1','lot_id':'L01'},{'side':'b','bidder':'乙','file_id':'f2','lot_id':'L01'}]}
+  s['results'][0]['findings_candidates'][0].update(text='运输费17×23=398，双方共同计算错误',length=20)
   def lookup(eid):return {'excerpt':'运输费17×23=398，双方共同计算错误','bidder_id':'甲' if eid=='a' else '乙','file_id':'f1' if eid=='a' else 'f2'}
   s['presentation']=summarize(s,lookup);self.assertEqual(s['presentation']['clue_count'],1);self.assertTrue(any(h['tool']=='compare_documents' for h in build(s)))
  def test_plain_repetition_stays_searchable_without_creating_agent_task(self):

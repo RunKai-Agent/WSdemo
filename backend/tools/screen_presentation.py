@@ -1,7 +1,7 @@
 """Operator summaries: execution completion is independent of findings and coverage."""
 from decimal import Decimal
 from backend.tools.assessment_contract import digest
-VERSION='screen-summary-v2-cover-classification'
+VERSION='screen-summary-v3-matched-facts'
 TOOL_NAMES={'compare_documents':'文本比对','analyze_quote_pattern':'报价比较','screen_bid_handlers':'办理人检查','screen_management_members':'管理人员检查','inspect_mixed_documents':'主体字段检查','screen_history':'历史记录检查'}
 
 def summarize(snapshot,lookup=None,reviews=None):
@@ -133,7 +133,7 @@ def summarize(snapshot,lookup=None,reviews=None):
    if record:v.update(group_index=record['group_index'],candidate_index=record['candidate_index'])
    v.update(quote_detail)
  for r in text_records:
-  if r['category']=='clue' and r['tool']=='compare_documents':clues[r['id']]={'id':r['id'],'summary':'、'.join(filter(None,r['subjects']))+'：'+r['summary'],'evidence_ids':r['evidence_ids'],'group_index':r['group_index'],'candidate_index':r['candidate_index']}
+  if r['category']=='clue' and r['tool']=='compare_documents':clues[r['id']]={'id':r['id'],'fact_key':r['fact_key'] if not r['manual_review'] else None,'summary':'、'.join(filter(None,r['subjects']))+'：'+r['summary'],'evidence_ids':r['evidence_ids'],'group_index':r['group_index'],'candidate_index':r['candidate_index']}
  return {'candidate_records':text_records,'text_records':[r for r in text_records if r['tool']=='compare_documents'],'general_count':sum(r['category']=='general' for r in text_records),'person_tasks':person_tasks,'version':VERSION,'execution_state':'completed','execution_label':'规则初筛已完成',
   'issues':issue_views,'clues':list(clues.values()),'tasks':list(tasks.values()),
   'issue_count':len(issue_views),'clue_count':len(clues),'gap_count':sum(not t.get('resolved_input') for t in tasks.values()),'refresh_count':sum(bool(t.get('resolved_input')) for t in tasks.values()),
