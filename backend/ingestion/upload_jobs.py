@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 from backend.db import db, database
-from .limits import CHUNK_BYTES, OTHER_BYTES, PDF_BYTES, PDF_PAGES, PROJECT_PDF_PAGES, file_hash
+from .limits import CHUNK_BYTES, OTHER_BYTES, PDF_BYTES, PDF_PAGES, PROJECT_PDF_PAGES, file_hash, file_valid
 from .structured import parse_pdf, parse_structured
 
 _worker = None
@@ -72,7 +72,7 @@ async def enqueue_stream(cid,filename,chunks):
             async for chunk in chunks:
                 size += len(chunk)
                 if size > limit:
-                    raise ValueError('文件超过 '+('100 MiB' if ext=='.pdf' else '15 MB'))
+                    raise ValueError('文件超过 '+(f'{PDF_BYTES//(1024*1024)} MiB' if ext=='.pdf' else f'{OTHER_BYTES//(1024*1024)} MB'))
                 stream.write(chunk)
                 digest.update(chunk)
             stream.flush()
@@ -80,17 +80,10 @@ async def enqueue_stream(cid,filename,chunks):
         if size == 0:
             raise ValueError('文件为空')
         pages = await asyncio.to_thread(_count_pages,path) if ext=='.pdf' else 0
-        if pages > PDF_PAGES:
-            raise ValueError('PDF 超过 300 页')
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
             if not c.execute('SELECT 1 FROM cases WHERE id=?',(cid,)).fetchone() or c.execute('SELECT 1 FROM deleted_cases WHERE case_id=?',(cid,)).fetchone():
                 raise ValueError('项目不存在')
-            reserved=c.execute("""SELECT COALESCE(SUM(j.pages_total),0) FROM parse_jobs j
-                JOIN parse_uploads u ON u.id=j.id WHERE j.case_id=? AND u.kind='.pdf'
-                AND j.status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id=j.id)""",(cid,)).fetchone()[0]
-            if pages and _existing_pages(c,cid)+reserved+pages>PROJECT_PDF_PAGES:
-                raise ValueError('项目 PDF 总页数超过 900 页')
             c.execute('INSERT INTO parse_jobs(id,case_id,name,status,pages_total) VALUES(?,?,?,?,?)',
                 (job,cid,name,'queued',pages))
             c.execute('INSERT INTO parse_uploads(id,case_id,kind,sha,bytes) VALUES(?,?,?,?,?)',
@@ -157,7 +150,7 @@ def resume(cid,job):
         if not _path(job).is_file():raise ValueError('暂存原件不存在，请重新导入')
         if row['kind']=='.pdf':
             reserved=c.execute("SELECT COALESCE(SUM(j.pages_total),0) FROM parse_jobs j JOIN parse_uploads u ON j.id=u.id WHERE j.case_id=? AND u.kind='.pdf' AND j.status IN ('queued','running') AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id=j.id)",(cid,)).fetchone()[0]
-            if _existing_pages(c,cid)+reserved+row['pages_total']>PROJECT_PDF_PAGES:raise ValueError('项目 PDF 总页数超过 900 页')
+            if PROJECT_PDF_PAGES is not None and _existing_pages(c,cid)+reserved+row['pages_total']>PROJECT_PDF_PAGES:raise ValueError('项目 PDF 总页数超过 900 页')
         c.execute("UPDATE parse_jobs SET status='queued' WHERE id=?",(job,))
         c.execute('UPDATE parse_uploads SET cancel_requested=0,result_json=NULL WHERE id=?',(job,))
     return status(cid,job)
@@ -176,27 +169,36 @@ def process(job,stop=None):
         path=_path(job)
         destination=Path(database.DATA_DIR)/job
         published=False
-        def check():
+        # Reuse one SQLite connection for per-page checkpoints to avoid hundreds
+        # of connection opens and PRAGMA/rule-state checks on large PDFs.
+        cp_conn=db()
+        last_commit=[0.0]
+        def _check_on(c):
             if stop and stop.is_set():raise InterruptedError('service_stopped')
-            with db() as c:
-                cancelled=c.execute('SELECT cancel_requested FROM parse_uploads WHERE id=?',(job,)).fetchone()
-                if not cancelled or cancelled[0] or c.execute('SELECT 1 FROM deleted_cases WHERE case_id=?',(cid,)).fetchone():
-                    raise InterruptedError('cancelled')
+            cancelled=c.execute('SELECT cancel_requested FROM parse_uploads WHERE id=?',(job,)).fetchone()
+            if not cancelled or cancelled[0] or c.execute('SELECT 1 FROM deleted_cases WHERE case_id=?',(cid,)).fetchone():
+                raise InterruptedError('cancelled')
+        def check():
+            _check_on(cp_conn)
         def checkpoint(number,total,page,blocks):
-            check()
-            with db() as c:
-                c.execute('INSERT OR REPLACE INTO parse_page_checkpoints VALUES(?,?,?,?)',
-                     (cid,job,number,json.dumps({'page':page,'blocks':blocks},ensure_ascii=False)))
-                c.execute('UPDATE parse_jobs SET pages_done=?,pages_total=? WHERE id=?',(number,total,job))
+            _check_on(cp_conn)
+            cp_conn.execute('INSERT OR REPLACE INTO parse_page_checkpoints VALUES(?,?,?,?)',
+                 (cid,job,number,json.dumps({'page':page,'blocks':blocks},ensure_ascii=False)))
+            cp_conn.execute('UPDATE parse_jobs SET pages_done=?,pages_total=? WHERE id=?',(number,total,job))
+            import time as _time
+            now=_time.monotonic()
+            if total<=50 or number==total or number%5==0 or now-last_commit[0]>=0.5:
+                cp_conn.commit();last_commit[0]=now
         def progress(number,total):
-            check()
-            with db() as c:c.execute('UPDATE parse_jobs SET pages_done=?,pages_total=? WHERE id=?',(number,total,job))
+            _check_on(cp_conn)
+            cp_conn.execute('UPDATE parse_jobs SET pages_done=?,pages_total=? WHERE id=?',(number,total,job))
+            cp_conn.commit()
         try:
             with db() as c:
                 existing=c.execute('SELECT f.content,p.blocks_json,p.cells_json,p.quality_json,u.result_json FROM files f JOIN document_parses p ON p.file_id=f.id JOIN parse_uploads u ON u.id=f.id WHERE f.id=? AND f.case_id=? AND f.sha=?',(job,cid,sha)).fetchone()
             if existing:
                 published=True
-                if not destination.is_file() or file_hash(destination)!=sha:raise ValueError('已发布原件校验失败')
+                if not file_valid(destination,sha):raise ValueError('已发布原件校验失败')
                 parsed={'pages':json.loads(existing['content']),'blocks':json.loads(existing['blocks_json']),'cells':json.loads(existing['cells_json']),'quality_flags':json.loads(existing['quality_json'])}
                 result=json.loads(existing['result_json'])
                 from backend.ingestion.auto_label import apply_labels,record_failure
@@ -206,7 +208,7 @@ def process(job,stop=None):
                 _finish(cid,job,'completed',result)
                 return
             check()
-            if not path.is_file() or path.is_symlink() or file_hash(path)!=sha:
+            if not file_valid(path,sha):
                 raise ValueError('暂存文件完整性校验失败')
             if kind=='.pdf':
                 with db() as c:
@@ -222,14 +224,12 @@ def process(job,stop=None):
                 c.execute('BEGIN IMMEDIATE')
                 if c.execute('SELECT cancel_requested FROM parse_uploads WHERE id=?',(job,)).fetchone()[0]:
                     raise InterruptedError('cancelled')
-                if kind=='.pdf' and _existing_pages(c,cid)+len(pages)>PROJECT_PDF_PAGES:
-                    raise ValueError('项目 PDF 总页数超过 900 页')
                 if not destination.exists():
                     duplicate=c.execute('SELECT id FROM files WHERE sha=? LIMIT 1',(sha,)).fetchone()
                     previous=Path(database.DATA_DIR)/duplicate['id'] if duplicate else None
-                    original=previous if previous and previous.is_file() and not previous.is_symlink() and file_hash(previous)==sha else path
+                    original=previous if previous and file_valid(previous,sha) else path
                     os.link(original,destination)
-                elif destination.is_symlink() or file_hash(destination)!=sha:
+                elif not file_valid(destination,sha):
                     raise ValueError('发布文件完整性校验失败')
                 c.execute('INSERT INTO files VALUES(?,?,?,?,?,?)',(job,cid,name,sha,json.dumps(pages,ensure_ascii=False),kind))
                 c.execute('INSERT INTO document_parses VALUES(?,?,?,?,?)',(job,'p2-structured-2-sourceboundaries',
@@ -245,6 +245,7 @@ def process(job,stop=None):
             result['auto_annotation']=annotation
             _finish(cid,job,'completed',result)
         except InterruptedError as exc:
+            cp_conn.commit()
             if str(exc)=='service_stopped':
                 with db() as c:c.execute("UPDATE parse_jobs SET status='queued' WHERE id=?",(job,))
             else:
@@ -253,6 +254,7 @@ def process(job,stop=None):
                     if not owns_file:destination.unlink(missing_ok=True)
                 _finish(cid,job,'cancelled',{'name':name,'error':'已取消'})
         except Exception as exc:
+            cp_conn.commit()
             if not published:
                 with db() as c:owns_file=c.execute('SELECT 1 FROM files WHERE id=?',(job,)).fetchone()
                 if not owns_file:destination.unlink(missing_ok=True)
@@ -266,6 +268,8 @@ def process(job,stop=None):
                     c.execute('UPDATE parse_uploads SET result_json=? WHERE id=?',(json.dumps(message,ensure_ascii=False),job))
             else:
                 _finish(cid,job,'failed',{'name':name,'error':str(exc) if isinstance(exc,ValueError) else '文件解析失败，请检查文件格式'})
+        finally:
+            cp_conn.close()
 
 def start_worker():
     global _worker

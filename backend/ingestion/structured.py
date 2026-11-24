@@ -1,13 +1,38 @@
 """Structured PDF/CSV/XLSX extraction with page and cell provenance."""
-import csv, io, threading, zipfile, os
+import csv, hashlib, io, re, threading, zipfile, os
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 import pypdfium2 as pdfium
 from .pdf_gate import PDFIUM_LOCK
 from openpyxl import load_workbook
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
 import warnings
+
+_EFFECTIVE_IMAGE_TEXT = re.compile(
+    r'有限公司|集团|研究院|事务所|工程局|建设|投标人|招标人|委托人|受托人|授权代表|法定代表人|'
+    r'项目经理|技术负责人|办理人|编制人|联系人|项目名称|项目编号|标段|保证金|开户行|付款账户|账号|'
+    r'身份证|证件号|统一社会信用代码|单价|合价|总价|报价|金额|万元|元|[×*＋+].*[=＝]|'
+    r'[0-9A-HJ-NPQRTUWXY]{18}|\b1[3-9]\d{9}\b|\b\d{17}[0-9Xx]\b|\b\d{10,32}\b|'
+    r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+)
+
+def _effective_image_ocr_lines(lines):
+    """Retain OCR lines from embedded PDF images that serve auto-labeling or rule screening."""
+    alnum_count = lambda s: len(re.findall(r'[\u4e00-\u9fffA-Za-z0-9]', s))
+    total_chars = sum(alnum_count(v) for v, _ in lines)
+    kept = []
+    for value, box in lines:
+        cleaned = value.strip()
+        if not cleaned:
+            continue
+        useful = alnum_count(cleaned)
+        if useful == 0:
+            continue
+        ratio = useful / max(1, len(re.sub(r'\s+', '', cleaned)))
+        if _EFFECTIVE_IMAGE_TEXT.search(cleaned) or (useful >= 8 and ratio >= 0.4) or (total_chars >= 20 and useful >= 4 and ratio >= 0.4):
+            kept.append((cleaned, box))
+    return kept
 
 _ocr_lock = threading.Lock()
 _ocr = None
@@ -48,55 +73,124 @@ def parse_pdf(raw:bytes|Path, progress=None, *, committed=(), checkpoint=None) -
     with PDFIUM_LOCK:
         doc=pdfium.PdfDocument(raw)
         total=len(doc)
-    from .limits import PDF_PAGES
+    from .limits import MAX_EMBEDDED_IMAGE_OCR
     pages=[item['page'] for item in committed];blocks=[block for item in committed for block in item['blocks']]
+    seen_image_hashes=set()
+    embedded_ocr_count=0
+    embedded_limit_hit=False
     try:
-        if total>PDF_PAGES: raise ValueError('PDF 超过 300 页')
         if len(pages)>total:raise ValueError('解析检查点无效')
         for i in range(len(pages),total):
+            ocr_image=None;embedded_candidates=[];page_blocks=[];has_images=False;unchecked_images=False
             with PDFIUM_LOCK:
                 page=doc[i]; textpage=None
                 try:
-                    w,h=page.get_size(); textpage=page.get_textpage(); text=textpage.get_text_bounded()
-                    page_blocks=[]
+                    w,h=page.get_size(); rotation=page.get_rotation()
+                    textpage=page.get_textpage(); text=textpage.get_text_bounded()
                     if text.strip():
-                        # Text-layer pages may also contain raster images (e.g. a header plus a scan).
-                        # We do not assume the embedded image was covered by text extraction.
-                        has_images=any(getattr(obj,"type",None)==pdfium.raw.FPDF_PAGEOBJ_IMAGE for obj in page.get_objects())
                         for k in range(textpage.count_rects()):
                             rect=textpage.get_rect(k); value=textpage.get_text_bounded(*rect).strip()
                             if value: page_blocks.append({'page':i+1,'bbox':_bbox(rect,w,h),'text':value,'method':'pdf_text','quality_flags':[]})
                         page_blocks=_merge_adjacent_pdf_fragments(page_blocks)
                         if not page_blocks:page_blocks.append({'page':i+1,'bbox':None,'text':text,'method':'pdf_text','quality_flags':['no_coordinates']})
+                        # Extract candidate embedded images on text-layer pages for bounded OCR.
+                        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+                            has_images=True
+                            bitmap=None;img=None
+                            try:
+                                iw,ih=obj.get_size()
+                                if iw<80 or ih<40 or min(iw,ih)<32:
+                                    continue
+                                if iw*ih>MAX_IMAGE_PIXELS:
+                                    unchecked_images=True;continue
+                                bounds=obj.get_pos() if hasattr(obj,'get_pos') else obj.get_bounds()
+                                img_bbox=_bbox(bounds,w,h)
+                                if (img_bbox[2]-img_bbox[0])*(img_bbox[3]-img_bbox[1])<0.015:
+                                    continue
+                                if embedded_ocr_count>=MAX_EMBEDDED_IMAGE_OCR:
+                                    embedded_limit_hit=True;unchecked_images=True;break
+                                bitmap=obj.get_bitmap()
+                                img=bitmap.to_pil().convert('RGB').copy()
+                                if max(img.width,img.height)>2000:
+                                    img.thumbnail((2000,2000))
+                                sig=(img.size,hashlib.md5(img.resize((64,64)).tobytes()).hexdigest())
+                                if sig in seen_image_hashes:
+                                    img.close();img=None;continue
+                                seen_image_hashes.add(sig)
+                                if ImageStat.Stat(img.convert('L')).stddev[0]<8.0:
+                                    unchecked_images=True;img.close();img=None;continue
+                                embedded_candidates.append((img,img_bbox))
+                                embedded_ocr_count+=1
+                                img=None
+                            except (ValueError,RuntimeError,OSError):
+                                unchecked_images=True
+                            finally:
+                                if img is not None:img.close()
+                                if bitmap is not None:bitmap.close()
                     else:
                         if w<=0 or h<=0 or w*h*4>25000000: raise ValueError('扫描页面尺寸过大，无法安全识别')
                         bitmap=page.render(scale=2,limit_image_cache=True)
                         try:
-                            result=_recognize(bitmap.to_pil()); texts=result.txts or ();boxes=result.boxes
-                            for j,value in enumerate(texts):
-                                box=boxes[j]; xs=[float(pt[0])/(w*2) for pt in box];ys=[float(pt[1])/(h*2) for pt in box]
-                                box_norm=[max(0,min(1,min(xs))),max(0,min(1,min(ys))),max(0,min(1,max(xs))),max(0,min(1,max(ys)))]
-                                page_blocks.append({'page':i+1,'bbox':box_norm,'text':value,'method':'ocr','quality_flags':['verify_ocr']})
+                            ocr_image=bitmap.to_pil().copy()
                         finally: bitmap.close()
-                        text='\n'.join(x['text'] for x in page_blocks)
-                    rotation=page.get_rotation()
-                    if rotation:
-                        for block in page_blocks:
-                            block['bbox']=None
-                            block['quality_flags'].append('rotated_page_coordinates_unverified')
-                    mixed=bool(text.strip() and any(b['method']=='pdf_text' for b in page_blocks) and has_images)
-                    if mixed:
-                        for block in page_blocks:block['quality_flags'].append('mixed_pdf_image_unchecked')
-                    pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'status':'partial' if mixed else ('ok' if text.strip() else 'no_text')})
-                    blocks.extend(page_blocks)
-                    if checkpoint: checkpoint(i+1,total,pages[-1],page_blocks)
-                    if progress: progress(i+1,total)
                 finally:
                     if textpage is not None: textpage.close()
                     page.close()
+            if ocr_image is not None:
+                try:
+                    result=_recognize(ocr_image); texts=result.txts or ();boxes=result.boxes
+                    for j,value in enumerate(texts):
+                        box=boxes[j]; xs=[float(pt[0])/(w*2) for pt in box];ys=[float(pt[1])/(h*2) for pt in box]
+                        box_norm=[max(0,min(1,min(xs))),max(0,min(1,min(ys))),max(0,min(1,max(xs))),max(0,min(1,max(ys)))]
+                        page_blocks.append({'page':i+1,'bbox':box_norm,'text':value,'method':'ocr','quality_flags':['verify_ocr']})
+                finally: ocr_image.close()
+                text='\n'.join(x['text'] for x in page_blocks)
+            elif embedded_candidates:
+                norm_existing=re.sub(r'\s+','',text)
+                added_texts=[]
+                for cand_img,img_bbox in embedded_candidates:
+                    try:
+                        cw,ch=cand_img.size
+                        result=_recognize(cand_img); texts=result.txts or ();boxes=result.boxes
+                        raw_lines=[]
+                        ix0,iy0,ix1,iy1=img_bbox
+                        for j,value in enumerate(texts):
+                            box=boxes[j]
+                            xs=[float(pt[0])/cw for pt in box];ys=[float(pt[1])/ch for pt in box]
+                            mapped=[max(0,min(1,ix0+min(xs)*(ix1-ix0))),max(0,min(1,iy0+min(ys)*(iy1-iy0))),
+                                    max(0,min(1,ix0+max(xs)*(ix1-ix0))),max(0,min(1,iy0+max(ys)*(iy1-iy0)))]
+                            raw_lines.append((value,mapped))
+                        effective=_effective_image_ocr_lines(raw_lines)
+                        if not effective:
+                            unchecked_images=True
+                        for value,mapped in effective:
+                            norm_val=re.sub(r'\s+','',value)
+                            if norm_val and norm_val in norm_existing:
+                                continue
+                            norm_existing+=norm_val
+                            page_blocks.append({'page':i+1,'bbox':mapped,'text':value,'method':'ocr','quality_flags':['verify_ocr','pdf_embedded_image_ocr']})
+                            added_texts.append(value)
+                    except (ValueError,RuntimeError,OSError):
+                        unchecked_images=True
+                    finally:
+                        cand_img.close()
+                if added_texts:
+                    text=(text.rstrip()+'\n'+'\n'.join(added_texts)).strip()
+            if rotation:
+                for block in page_blocks:
+                    block['bbox']=None
+                    block['quality_flags'].append('rotated_page_coordinates_unverified')
+            mixed=bool(text.strip() and any(b['method']=='pdf_text' for b in page_blocks) and has_images and unchecked_images)
+            if mixed:
+                for block in page_blocks:block['quality_flags'].append('mixed_pdf_image_unchecked')
+            pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'status':'partial' if (mixed or embedded_candidates) else ('ok' if text.strip() else 'no_text')})
+            blocks.extend(page_blocks)
+            if checkpoint: checkpoint(i+1,total,pages[-1],page_blocks)
+            if progress: progress(i+1,total)
     finally:
         with PDFIUM_LOCK:doc.close()
-    return {'pages':pages,'blocks':blocks,'cells':[],'quality_flags':(['ocr_requires_review'] if any(b['method']=='ocr' for b in blocks) else [])+(['mixed_pdf_image_unchecked'] if any(p['status']=='partial' for p in pages) else [])}
+    flags=(['ocr_requires_review'] if any(b['method']=='ocr' for b in blocks) else [])+(['mixed_pdf_image_unchecked'] if any('mixed_pdf_image_unchecked' in b.get('quality_flags',[]) for b in blocks) else [])+(['pdf_image_ocr_limit'] if embedded_limit_hit else [])
+    return {'pages':pages,'blocks':blocks,'cells':[],'quality_flags':flags}
 
 
 MAX_IMAGE_PIXELS=25_000_000

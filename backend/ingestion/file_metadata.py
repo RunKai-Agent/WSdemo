@@ -28,7 +28,8 @@ def _author_status(result):
   result['author_status']='default' if sources else 'missing'
 
 def extract_file_metadata(raw:bytes|Path,extension:str):
- if (raw.stat().st_size if isinstance(raw,Path) else len(raw))>(100 if extension=='.pdf' else 15)*1024*1024:raise ValueError('文件超过允许大小')
+ from .limits import PDF_BYTES,OTHER_BYTES
+ if (raw.stat().st_size if isinstance(raw,Path) else len(raw))>(PDF_BYTES if extension=='.pdf' else OTHER_BYTES):raise ValueError('文件超过允许大小')
  result={'parser_version':METADATA_VERSION,'format':extension,'fields':{},'warnings':['元数据可被修改，不能单独证明制作人','IP与上传记录未接入']}
  try:
   if extension=='.pdf':

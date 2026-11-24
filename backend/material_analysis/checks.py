@@ -73,9 +73,9 @@ def common_checks(job,check):
     ref=next((t for t in template_items if field(t['payload']['text'],label) and field(t['payload']['text'],label)!=value),None)
     if ref:special.append(label+'：'+value);template_refs.append(ref['id'])
 
-  if special and any('ocr' in str(v).lower() for item in (a,b) for v in [*item['payload'].get('quality',[]),*item['payload'].get('location',{}).get('quality_flags',[])]):continue
+  is_ocr=any('ocr' in str(v).lower() for item in (a,b) for v in [*item['payload'].get('quality',[]),*item['payload'].get('location',{}).get('quality_flags',[])])
   if special:
-   publish(job,'special','不同投标材料存在共同特殊对应','共同对应内容：'+'；'.join(special)+'。具体异常仍需对照出处，不能仅凭相同就认定异常。',[a['id'],b['id'],*template_refs],shared=special);count+=1
+   publish(job,'special','不同投标材料存在共同特殊对应','共同对应内容：'+'；'.join(special)+'。'+('（含OCR来源，须对照原图复核）' if is_ocr else '')+'具体异常仍需对照出处，不能仅凭相同就认定异常。',[a['id'],b['id'],*template_refs],shared=special,ocr_unverified=is_ocr);count+=1
  return {'special_pairs':count}
 
 def visual_checks(job,check):

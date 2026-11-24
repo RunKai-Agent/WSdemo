@@ -1,5 +1,5 @@
 """Bounded, persisted LangGraph investigation with independent counter-review."""
-from backend.ingestion.limits import file_hash
+from backend.ingestion.limits import cached_file_hash
 import hashlib,json,os,re,sqlite3
 from pathlib import Path
 from typing import TypedDict
@@ -236,7 +236,11 @@ def route_plan(s):
 
 def tool_node(s):
  action=Action.model_validate(s['action']);result=execute(s['run_id'],action)
- history=list(s.get('tool_history',[]));history.append({'tool':action.tool,'offset':action.offset,'query':action.query,'evidence_ids':result.get('evidence_ids',[])+([action.evidence_id] if action.evidence_id else []),'status':result.get('status'),'inputs':{'file_a':action.file_a,'file_b':action.file_b,'evidence_id':action.evidence_id}})
+ history=list(s.get('tool_history',[]))
+ tool_eids=[e for e in result.get('evidence_ids',[]) if isinstance(e,str) and e and not e.startswith('material-task:')]
+ if action.tool in ('inspect_evidence','inspect_material_source') and result.get('status')=='ok' and action.evidence_id and not action.evidence_id.startswith('material-task:'):
+  if action.evidence_id not in tool_eids:tool_eids.append(action.evidence_id)
+ history.append({'tool':action.tool,'offset':action.offset,'query':action.query,'evidence_ids':tool_eids,'status':result.get('status'),'inputs':{'file_a':action.file_a,'file_b':action.file_b,'evidence_id':action.evidence_id}})
  # Full receipts remain in SQLite; graph state carries only bounded facts.
  short={'tool':action.tool,'status':result.get('status'),'warnings':result.get('warnings',[]),'candidates':result.get('findings_candidates',[]),'exclusions':result.get('exclusions',[]),'evidence':result.get('evidence',{}),'evidence_id':action.evidence_id,'evidence_ids':result.get('evidence_ids',[]),'observations':[{k:o.get(k) for k in ('id','tool','rule_id','status')}|{'evidence_ids':o.get('evidence_ids',[]),'evidence_total':len(o.get('evidence_ids',[])),'observation':{k:o.get('candidate',{}).get(k) for k in ('interpretation','pattern','subjects','scope')}} for o in result.get('observations',[])],'columns':result.get('columns',[]),'file_annotation':result.get('file_annotation'),'items':result.get('items',[]),'next_offset':result.get('next_offset'),'total':result.get('total')}
  hypotheses=[dict(h) for h in s.get('hypotheses',[])]
@@ -248,9 +252,11 @@ def tool_node(s):
  return {'read_ranges':ranges,'hypotheses':hypotheses,'tool_history':history,'tool_summary':short,'steps':s.get('steps',0)+1}
 
 def route_after_tool(s):
+ from backend.agent.context import active_tasks
  history=s.get('tool_history',[])
  if len(history)>=2 and (all(x.get('status')=='error' for x in history[-2:]) or history[-1]==history[-2]):return 'partial'
- if s.get('steps',0)>=6:return 'counter'
+ max_steps=min(16,max(6,len(active_tasks(s))*3))
+ if s.get('steps',0)>=max_steps:return 'counter'
  return 'plan'
 
 def wait_node(s):
@@ -349,7 +355,8 @@ def verify_id(case_id,eid,file_hashes=None):
  source=DATA_DIR/r['file_id']
  if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(DATA_DIR.resolve()):return False
  if file_hashes is None or r['file_id'] not in file_hashes:
-  digest_file=file_hash(source)
+  try:digest_file=cached_file_hash(source)
+  except OSError:return False
   if file_hashes is not None:file_hashes[r['file_id']]=digest_file
  else:digest_file=file_hashes[r['file_id']]
  if digest_file!=r['sha']:return False
@@ -365,6 +372,54 @@ def verify_id(case_id,eid,file_hashes=None):
   if key not in file_hashes:file_hashes[key]=membership()
   blocks,cells=file_hashes[key]
  return (r['excerpt'],loc.get('page'),loc.get('line')) in blocks or (r['excerpt'],loc.get('sheet'),loc.get('address')) in cells
+
+def _resolve_source_roles(case_id,eid,source_roles):
+ """Return list of {'role','bidder_id'} dicts for eid, falling back to DB if omitted from context."""
+ if eid in source_roles:return [source_roles[eid]]
+ with db() as c:
+  r=c.execute('SELECT m.role,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
+ if r:return [dict(r)]
+ if eid.startswith('material:'):
+  from backend.material_analysis.store import read_source
+  try:value=read_source(case_id,eid,check=False)
+  except (LookupError,ValueError,OSError):return []
+  if value.get('kind')=='relation' and value.get('payload',{}).get('parents'):
+   roles=[]
+   for parent in value['payload']['parents']:
+    roles.extend(_resolve_source_roles(case_id,parent,source_roles))
+   if roles:return roles
+  with db() as c:owner=c.execute('SELECT role,bidder_id FROM document_metadata WHERE file_id=?',(value['file_id'],)).fetchone()
+  if owner:return [{**dict(owner),'source_kind':value['kind']}]
+ return []
+
+
+def _relevant_evidence_ids(task,state,ctx):
+ relevant=set(task.get('evidence_ids',[])) or set(state.get('support_ids',[]))
+ relevant.update(eid for event in state.get('tool_history',[]) if event.get('status')=='ok' for eid in event.get('evidence_ids',[]))
+ if task.get('task_kind') in ('request','material_gap','screen_review','material_analysis','discovery'):
+  relevant.update(ctx.get('source_excerpts',{}))
+ return relevant
+
+
+def _validate_supported_references(case_id,task,outcome,state,ctx):
+ """Return structured diagnostic dict on failure, or None when valid."""
+ facts={q['evidence_id'] for q in outcome.get('facts',[]) if isinstance(q,dict) and isinstance(q.get('evidence_id'),str)}
+ relevant=_relevant_evidence_ids(task,state,ctx)
+ if not facts:
+  return {'reason_code':'empty_facts','hypothesis_id':task['id'],'cited_evidence_ids':[],'message':'支持结论缺少原文事实引用（facts为空），请补充可核验原文ID。'}
+ if not facts.intersection(relevant):
+  return {'reason_code':'facts_not_relevant','hypothesis_id':task['id'],'cited_evidence_ids':sorted(facts),'relevant_sample':sorted(relevant)[:8],'message':'引用的证据ID未命中当前调查事项或本轮工具核查来源，请改用本事项相关原文ID。'}
+ expected_subjects=sorted({s for s in task.get('subjects',[]) if s})
+ if expected_subjects and task.get('tool') in ('compare_documents','screen_deposit_sources','screen_bid_handlers','screen_management_members'):
+  owners=set()
+  for eid in facts:
+   for info in _resolve_source_roles(case_id,eid,ctx.get('source_roles',{})):
+    if info.get('role') in ('bid','quote') and info.get('bidder_id'):owners.add(info['bidder_id'])
+  if owners and len(owners)<len(expected_subjects):
+   missing=sorted(set(expected_subjects)-owners)
+   return {'reason_code':'incomplete_subject_coverage','hypothesis_id':task['id'],'cited_evidence_ids':sorted(facts),'expected_subjects':expected_subjects,'covered_subjects':sorted(owners),'missing_subjects':missing,'message':f'跨投标人比对结论缺少主体原文覆盖（已覆盖：{"、".join(sorted(owners))}；缺少：{"、".join(missing)}），请补充各方原文引用。'}
+ return None
+
 
 def final_node(s):
  from backend.agent.context import request_context,active_tasks
@@ -397,6 +452,8 @@ def final_node(s):
       o[field]=[{**q,'quote':ctx['source_excerpts'].get(q.get('evidence_id'),'')}
                 if isinstance(q,dict) and isinstance(q.get('evidence_id'),str) and 'quote' not in q else q
                 for q in o[field]]
+    if not o.get('normal_checks') and isinstance(o.get('risk'),dict) and isinstance(o['risk'].get('normal_checks'),list):
+     o['normal_checks']=[{'evidence_id':q['evidence_id'],'quote':q['quote']} for q in o['risk']['normal_checks'] if isinstance(q,dict) and isinstance(q.get('evidence_id'),str) and isinstance(q.get('quote'),str) and q['quote']]
     try:Outcome.model_validate(o)
     except ValidationError as exc:
      errors.extend('字段'+'.'.join(map(str,e['loc']))+'：'+e['msg'] for e in exc.errors(include_input=False));continue
@@ -406,7 +463,10 @@ def final_node(s):
     for field in ('facts','normal_checks'):
      literal=[]
      for q in o.get(field,[]):
-      source=source_text(r['case_id'],q['evidence_id']) if q['evidence_id'] in set(s.get('evidence_ids',[]))|set(ctx.get('source_excerpts',{})) else ''
+      if q['evidence_id'] in set(s.get('evidence_ids',[]))|set(ctx.get('source_excerpts',{})):
+       try:source=source_text(r['case_id'],q['evidence_id'])
+       except (ValueError,LookupError,OSError):source=''
+      else:source=''
       lines=q['quote'].splitlines()
       if q['quote'] not in source and len(lines)>1 and all(line and line in source for line in lines):
        literal.extend({'evidence_id':q['evidence_id'],'quote':line} for line in lines)
@@ -414,14 +474,32 @@ def final_node(s):
       else:literal.append(q)
      o[field]=literal
     if any(h['id']==o['hypothesis_id'] and h.get('task_kind')=='material_gap' for h in tasks) and o['status']=='supported':errors.append('material_gap确认字段缺失必须needs_materials并将任务中的具体缺项写入remaining；只有已有原文或人工确认真正解决缺项才能explained，不能因证实缺项存在而supported')
-    if o['status']=='supported' and not o.get('facts'):errors.append('supported必须填写facts逐字事实引文')
+    if o['status']=='needs_materials' and not o.get('remaining'):
+     if not seen_invalid:errors.append('needs_materials必须在remaining中列明具体缺失字段或材料')
+     else:o['remaining']=[o.get('reason') or '需补充具体缺失材料以完成核验']
+    if o['status']=='supported' and not o.get('facts') and not seen_invalid:errors.append('supported必须填写facts逐字事实引文')
     if o['status'] in ('supported','explained') and not o.get('normal_checks'):errors.append('必须填写normal_checks，逐字引用能回答正常解释的原文；允许与facts引用同一来源，但内容必须回答付款/收款、方向、岗位等具体解释')
     for q in o.get('facts',[])+o.get('normal_checks',[]):
      if q['evidence_id'] not in set(s.get('evidence_ids',[]))|set(ctx.get('source_excerpts',{})):errors.append('引用ID不属于允许来源：screen不是合法ID；请使用source_excerpts中的完整来源ID，不能自行命名或引用screen字段');continue
      from backend.agent.claim_validation import source_text
-     if q['quote'] not in source_text(r['case_id'],q['evidence_id']):errors.append('quote必须是该ID原文中连续逐字存在的片段，不能用...或省略号拼接，不能修改标点；请从source_excerpts重新复制完整句子')
+     try:exact_source=source_text(r['case_id'],q['evidence_id'])
+     except (ValueError,LookupError,OSError):
+      store.emit(s['run_id'],'evidence_validation_failed',{'reason_code':'unverified_source','hypothesis_id':o['hypothesis_id'],'cited_evidence_ids':[q['evidence_id']],'message':'引用来源原件或记录核验未通过'})
+      if not seen_invalid:errors.append(f'引用来源 {q["evidence_id"]} 无法核验，请改用已核验的source_excerpts来源ID')
+      continue
+     if q['quote'] not in exact_source:errors.append('quote必须是该ID原文中连续逐字存在的片段，不能用...或省略号拼接，不能修改标点；请从source_excerpts重新复制完整句子')
+    if o['status']=='supported' and not seen_invalid:
+     task_match=next((h for h in tasks if h['id']==o['hypothesis_id']),None)
+     if task_match:
+      ref_issue=_validate_supported_references(r['case_id'],task_match,o,s,ctx)
+      if ref_issue:errors.append(ref_issue['message'])
   if not errors:break
-  if seen_invalid:raise ValueError('invalid_model_output')
+  if seen_invalid:
+   if not s.get('active_ids') or not isinstance(outcomes,list) or not outcomes:
+    raise ValueError('invalid_model_output')
+   store.emit(s['run_id'],'evidence_validation_failed',{'reason_code':'invalid_model_output','hypothesis_id':tasks[0]['id'] if tasks else '','errors':errors[:5],'message':'模型结论在修复后仍未通过引文或格式校验'})
+   outcomes=[{'hypothesis_id':h['id'],'status':'incomplete','reason':'本项结论未通过原文引文校验，暂列为待核实。','facts':[],'normal_checks':[],'remaining':errors[:2] or ['本项模型输出未通过原文引文校验，需人工核对原文。']} for h in tasks]
+   break
   fingerprint=json.dumps(data,ensure_ascii=False,sort_keys=True)
   if fingerprint in seen_invalid:raise ValueError('invalid_model_output')
   seen_invalid.add(fingerprint);ctx['previous_response']=data;ctx['correction']=errors
@@ -473,18 +551,25 @@ def final_node(s):
  for outcome in outcomes:
   if outcome.get('status')!='supported':continue
   task=next(h for h in tasks if h['id']==outcome['hypothesis_id'])
-  facts={q['evidence_id'] for q in outcome.get('facts',[])}
-  relevant=set(task.get('evidence_ids',[])) or set(s.get('support_ids',[]))
-  if task.get('task_kind') in ('request','material_gap','screen_review','material_analysis','discovery'):
-   relevant.update(ctx['source_excerpts'])
-   relevant.update(eid for event in s.get('tool_history',[]) if event.get('status')=='ok' for eid in event.get('evidence_ids',[]))
-  if not facts or not facts.intersection(relevant):raise ValueError('invalid_evidence_reference')
-  if task.get('tool') in ('compare_documents','screen_deposit_sources','screen_bid_handlers','screen_management_members'):
-   owners={ctx['source_roles'][eid].get('bidder_id') for eid in facts if eid in ctx['source_roles'] and ctx['source_roles'][eid].get('role') in ('bid','quote')}
-   # Platform sources have their own verified subject attribution; document
-   # comparisons must actually cite both competitors, never only a template.
-   if owners and len(owners)<len(set(task.get('subjects',[]))):raise ValueError('invalid_evidence_reference')
+  ref_issue=_validate_supported_references(r['case_id'],task,outcome,s,ctx)
+  if ref_issue:
+   store.emit(s['run_id'],'evidence_validation_failed',ref_issue)
+   outcome['status']='incomplete'
+   outcome['remaining']=[ref_issue['message']]
+   outcome['reason']=ref_issue['message']
+   review_map[task['id']]=False
  allowed=set(s.get('evidence_ids',[]))|set(ctx.get('source_excerpts',{}))
+ from backend.agent.claim_validation import source_text
+ for outcome in outcomes:
+  if outcome.get('status')=='incomplete':
+   for field in ('facts','normal_checks'):
+    valid_quotes=[]
+    for q in outcome.get(field,[]):
+     if isinstance(q,dict) and q.get('evidence_id') in allowed:
+      try:
+       if q.get('quote','') in source_text(r['case_id'],q['evidence_id']):valid_quotes.append(q)
+      except (ValueError,LookupError,OSError):pass
+    outcome[field]=valid_quotes
  completed=close(r['case_id'],tasks,outcomes,allowed,lambda task,out:review_map.get(task['id'],False))
  if risk_enabled():
   from backend.material_analysis.adjudication import model_gate
@@ -542,8 +627,8 @@ def review_quotation(s):
 
 
 def finish_queue(s):
- r=store.check_run(s['run_id']);tasks=s.get('hypotheses',[]);waiting=any(h['status']=='needs_materials' for h in tasks);failed=any(h['status'] in ('pending','incomplete') for h in tasks)
- status='failed' if failed else 'waiting_input' if waiting else 'partial' if s.get('material_discovery',{}).get('deferred') else 'completed'
+ r=store.check_run(s['run_id']);tasks=s.get('hypotheses',[]);waiting=any(h['status']=='needs_materials' for h in tasks);failed=any(h['status'] in ('pending','incomplete') for h in tasks);resolved=any(h['status'] in ('supported','explained','closed') for h in tasks)
+ status=('partial' if resolved else 'failed') if failed else 'waiting_input' if waiting else 'partial' if s.get('material_discovery',{}).get('deferred') else 'completed'
  store.emit(s['run_id'],'status',{'status':'running','stage':'publishing'})
  final={'claims':[{'text':h['stop_reason'],'evidence_ids':h['support']} for h in tasks if h['status']=='supported' and h.get('task_kind')!='screen_review'],'hypotheses':tasks,'missing':list(dict.fromkeys(x for h in tasks for x in h['unresolved'])),'counter_tools_completed':all(h['status'] in ('supported','explained','closed') for h in tasks),'counterchecked':all(h['status'] in ('supported','explained','closed') for h in tasks),'investigation_status':status,'basis':'investigation' if tasks or s.get('material_discovery',{}).get('checked') else 'rules_only','discovery':s.get('material_discovery',{}),'result_published':True,'agent_engine_version':ENGINE_VERSION,'material_revision':r['material_revision']}
  from backend.material_analysis.investigation import publish_results

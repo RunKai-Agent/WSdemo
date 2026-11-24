@@ -12,8 +12,8 @@ def read_metadata(case_id,file_id):
  if not row:return None
  path=DATA_DIR/file_id
  if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(DATA_DIR.resolve()):return None
- from backend.ingestion.limits import file_hash
- if file_hash(path)!=row['sha']:return None
+ from backend.ingestion.limits import file_valid
+ if not file_valid(path,row['sha']):return None
  try:parsed=extract_file_metadata(path if row['kind']=='.pdf' else path.read_bytes(),row['kind'])
  except ValueError:return None
  return {'file_id':file_id,'name':row['name'],'sha256':row['sha'],'bidder_id':row['bidder_id'],'role':row['role'],**parsed}

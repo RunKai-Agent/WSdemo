@@ -238,9 +238,10 @@ async def auto_annotate_existing(case_id:str,after:str=''):
  next_cursor=rows[99]['id'] if len(rows)>100 else None
  rows=rows[:100]
  results=[]
+ from backend.ingestion.limits import file_valid
  for row in rows:
   path=ROOT/'data'/row['id']
-  if not re.fullmatch('[0-9a-f]{12}',row['id']) or path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=row['sha']:
+  if not re.fullmatch('[0-9a-f]{12}',row['id']) or not file_valid(path,row['sha']):
    results.append({'file_id':row['id'],'needs_review':True,'reasons':['原件缺失或哈希不符']});continue
   if row['blocks_json'] is None:
    try:reparsed=await reparse_file(row['id']);annotation=reparsed['auto_annotation']

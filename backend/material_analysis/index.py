@@ -1,5 +1,5 @@
 """Original-coordinate text and visual regions; originals are never modified."""
-from backend.ingestion.limits import file_hash
+from backend.ingestion.limits import file_valid
 import hashlib,io,json,re,zipfile
 from pathlib import Path
 from PIL import Image
@@ -18,7 +18,7 @@ def _region(cid,rev,file,image,page,bbox,notes):
 def build(cid,check=lambda:None):
  from backend.tools.service import load_case
  rev,docs=load_case(cid);coverage={'text_chunks':0,'regions':0,'warnings':[]}
- with db() as c:files={r['id']:dict(r) for r in c.execute('SELECT id,name,sha,kind FROM files WHERE case_id=?',(cid,))}
+ with db() as c:files={r['id']:dict(r) for r in c.execute('SELECT id,name,sha,kind,content FROM files WHERE case_id=?',(cid,))}
  from backend.s9.jobs import snapshot
  with db() as c:scope=snapshot(c,cid)['scope']
  for d in docs:
@@ -39,7 +39,7 @@ def build(cid,check=lambda:None):
     store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'end':offset+len(part),'location':block['location'],'layout':block.get('layout',{}),'retrieval_text':retrieval_text(part,context),'index_version':profile,'context_sources':refs,'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
   if any(b.get('method')=='ocr' or any('ocr' in flag.lower() for flag in b['location'].get('quality_flags',[])) for b in d['blocks']):coverage['warnings'].append('含OCR识别内容；共同短字差异须回看原图，不能直接当作共同错误。')
   path=Path(database.DATA_DIR)/file['id']
-  if path.is_symlink() or not path.is_file() or file_hash(path)!=file['sha']:raise ValueError('invalid_evidence_reference')
+  if not file_valid(path,file['sha']):raise ValueError('invalid_evidence_reference')
   if file['kind'] in ('.png','.jpg','.jpeg'):
    with Image.open(path) as image:_region(cid,rev,file,image,1,[0,0,1,1],['需对照原图核实区域用途']);coverage['regions']+=1
   elif file['kind']=='.pdf':
@@ -47,19 +47,32 @@ def build(cid,check=lambda:None):
    from backend.ingestion.structured import _bbox,MAX_IMAGE_PIXELS
    from backend.ingestion.pdf_gate import PDFIUM_LOCK
    by_page={}
+   ocr_pages=set()
    for block in d['blocks']:
-    by_page.setdefault(block['location'].get('page'),[]).append(block)
+    pg=block['location'].get('page')
+    by_page.setdefault(pg,[]).append(block)
+    if block.get('method')=='ocr' or any('ocr' in str(flag).lower() for flag in block.get('quality_flags',block['location'].get('quality_flags',[]))):
+     ocr_pages.add(pg)
+   parsed_pages=json.loads(file['content']) if file.get('content') else []
+   # parse_pdf already scanned every text-layer page for FPDF_PAGEOBJ_IMAGE and
+   # marks text-only pages with status='ok'. Skip re-parsing proven image-free pages.
+   candidate_pages=None
+   if parsed_pages:
+    candidate_pages=[idx for idx,meta in enumerate(parsed_pages) if meta.get('status')!='ok' or (idx+1) in ocr_pages]
+   if candidate_pages is not None and not candidate_pages:
+    continue
    with PDFIUM_LOCK:
     pdf=pdfium.PdfDocument(path);total_pages=len(pdf)
    try:
-    for n in range(total_pages):
+    page_indices=candidate_pages if candidate_pages is not None and len(parsed_pages)==total_pages else range(total_pages)
+    for n in page_indices:
      check()
      with PDFIUM_LOCK:
       page=pdf[n]
       try:
        w,h=page.get_size();rotation=page.get_rotation()
        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
-        check();bounds=obj.get_bounds();box=_bbox(bounds,w,h);bitmap=None;image=None
+        check();bounds=obj.get_pos() if hasattr(obj,'get_pos') else obj.get_bounds();box=_bbox(bounds,w,h);bitmap=None;image=None
         try:
          iw,ih=obj.get_size()
          if iw*ih>MAX_IMAGE_PIXELS:

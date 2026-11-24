@@ -11,6 +11,7 @@ def read(case_id,eid):
   latest=c.execute('SELECT id FROM quote_basis_history WHERE file_id=? ORDER BY id DESC LIMIT 1',(r['file_id'],)).fetchone() if r else None
  if not r or r['role']!='quote' or r['basis'] not in ('unit_price','line_total'):return None
  from backend.agent.graph import DATA_DIR
+ from backend.ingestion.limits import file_valid
  path=DATA_DIR/r['file_id']
- if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(DATA_DIR.resolve()) or hashlib.sha256(path.read_bytes()).hexdigest()!=r['sha']:return None
+ if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(DATA_DIR.resolve()) or not file_valid(path,r['sha']):return None
  return {'id':eid,'source_type':'manual_material_annotation','file_id':r['file_id'],'name':r['name'],'data':{'bidder_id':r['bidder_id'],'price_basis':r['basis'],'price_basis_label':'单价' if r['basis']=='unit_price' else '合价','material_revision':r['revision'],'is_current':latest['id']==r['id'],'confirmation_method':'操作人员在材料标注中确认报价口径'}}

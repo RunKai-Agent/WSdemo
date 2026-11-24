@@ -258,7 +258,8 @@ def _assemble_screen(case_id, text_results=None):
   if not d['cells']:
    results.append(ToolResult(status='needs_input',tool='screen_history',material_revision=revision,inputs={'file_id':d['id']},warnings=['历史材料缺少可用的结构化单元格，请先解析']).model_dump());continue
   fid=d['id'];path=ROOT/'data'/fid
-  if not re.fullmatch('[a-f0-9]{12}',fid) or path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=d['sha']:
+  from backend.ingestion.limits import file_valid
+  if not re.fullmatch('[a-f0-9]{12}',fid) or not file_valid(path,d['sha']):
    results.append(ToolResult(status='error',tool='screen_history',warnings=['历史文件缺失或哈希不符']).model_dump());continue
   if d['kind']!='.csv':results.append(ToolResult(status='needs_input',tool='screen_history',warnings=['历史数据需要UTF-8 CSV']).model_dump());continue
   try:r=cached_result('screen_history',[path.read_text(encoding='utf-8-sig')],revision)

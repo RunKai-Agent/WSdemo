@@ -28,10 +28,25 @@ def result(status,reason,docs=(),rule=None,signature='',criteria=(),normal=(),mi
  subjects=sorted({d['bidder'] for d in docs if d.get('bidder')})
  return {'version':VERSION,'decision':status,'fact_state':'grounded' if refs else 'unverified','rule_id':rule,'title':RULES.get(rule,'材料检查结论'),'reason':prose(reason),'subjects':subjects,'lot_id':next((d.get('lot') for d in docs if d.get('lot')),''),'evidence_ids':refs,'criteria':list(criteria),'normal_checks':list(normal),'missing':list(missing),'fact_key':key(rule,subjects,next((d.get('lot') for d in docs if d.get('lot')),''),signature) if rule else key(status,signature,refs)}
 CALCULATION = re.compile(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)')
+SUM_CALCULATION = re.compile(r'(\d+(?:\.\d+)?(?:\s*[+＋]\s*\d+(?:\.\d+)?){1,5})\s*[=＝]\s*(\d+(?:\.\d+)?)')
+ID_LABELS = '证件编号|身份编号|身份证号|身份证号码|居民身份证号|执业证号|注册证号'
+PAYER_ACCOUNT_LABELS = '付款账户|付款账号|付方账号|转出账号|汇款账号'
+PAYER_NAME_LABELS = '付款户名|付方户名|付款人|汇款人'
+OTHER_COMPANY_LABELS = r'本次编制单位|本次投标落款|本次投标人联系方式单位|投标人（盖章）|投标人\(盖章\)|落款单位'
+SELF_COMPANY_LABELS = '本次投标人名称|投标人名称|投标单位|竞标人名称'
+
+def _extract_id(text):
+ value=field(text,ID_LABELS)
+ if value:
+  m=re.search(r'[0-9A-Za-z]{15,18}',value)
+  if m:return m.group(0)
+ m=re.search(r'(?:身份证号?|证件号?)[^\dA-Za-z]{0,4}([0-9]{17}[0-9Xx])',text)
+ return m.group(1) if m else ''
 
 def calculation_groups(bids,templates):
  # One exact erroneous expression per lot, with only directly supporting sources.
  template_values={m.groups() for d in templates for m in CALCULATION.finditer(d['text'])}
+ template_sums={(re.sub(r'\s+','',m[1]),m[2]) for d in templates for m in SUM_CALCULATION.finditer(d['text'])}
  groups={}
  for d in bids:
   if d.get('role') not in ('bid','quote','supplement') or not d.get('bidder') or history(d['text']):continue
@@ -40,11 +55,21 @@ def calculation_groups(bids,templates):
    if m.groups() in template_values or Decimal(m[1])*Decimal(m[2])==Decimal(m[3]):continue
    group=groups.setdefault((d.get('lot') or 'unconfirmed:'+d['bidder'],m.groups()),{})
    group.setdefault(d['ref'],(d,m))
+  for m in SUM_CALCULATION.finditer(d['text']):
+   expr_key=(re.sub(r'\s+','',m[1]),m[2])
+   terms=[Decimal(t) for t in re.split(r'\s*[+＋]\s*',m[1].strip())]
+   if expr_key in template_sums or sum(terms)==Decimal(m[2]):continue
+   group=groups.setdefault((d.get('lot') or 'unconfirmed:'+d['bidder'],('sum',*expr_key)),{})
+   group.setdefault(d['ref'],(d,m))
  return groups
 
 def calculation_decision(group,templates):
  entries=list(group.values());docs=[d for d,m in entries]
- first=entries[0][1];actual=Decimal(first[1])*Decimal(first[2])
+ first=entries[0][1]
+ if len(first.groups())==3:
+  actual=Decimal(first[1])*Decimal(first[2])
+ else:
+  actual=sum(Decimal(t) for t in re.split(r'\s*[+＋]\s*',first[1].strip()))
  parties=sorted({d['bidder'] for d in docs})
  expression=first.group()
  common=len(parties)>1
@@ -64,7 +89,13 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
  if len({d.get('bidder') for d in bids if d.get('bidder')})<2:return result('insufficient','现有对应未建立两个竞争投标主体的本次异常事实。',docs)
  lots={d.get('lot') for d in bids if d.get('lot')}
  if len(lots)>1 or scope!='single' and (len(lots)!=1 or any(not d.get('lot') for d in bids)):return result('insufficient','双方未建立同一本次标段范围，不发布风险。',docs)
- if any(d.get('quality') and any('ocr' in str(q).lower() or 'verify' in str(q).lower() for q in d['quality']) for d in bids):return result('insufficient','识别内容尚需对照原图确认，不将识别差异当成共同错误。',docs)
+ if any(d.get('quality') and any('ocr' in str(q).lower() or 'verify' in str(q).lower() for q in d['quality']) for d in bids):
+  verdict=result('insufficient','识别内容尚需对照原图确认，不将识别差异当成共同错误。',docs)
+  # Preserve substantive OCR correspondences as review/investigation candidates instead of silently dropping them.
+  ocr_texts=[d.get('text','') for d in bids]
+  if not all(ordinary(t) for t in ocr_texts) and (any(CALCULATION.search(t) or SUM_CALCULATION.search(t) or _extract_id(t) or field(t,OTHER_COMPANY_LABELS) for t in ocr_texts) or min(len(norm(t)) for t in ocr_texts)>=24):
+   verdict['ocr_candidate']=True
+  return verdict
  texts=[d.get('text','') for d in bids];ttexts=[d.get('text','') for d in templates]
  # A matching requirement is an explanation only when that requirement actually exists.
  if payload.get('public_template') or texts and all(any(norm(t)==norm(text) for t in ttexts) for text in texts):return result('explained','双方内容来自已提供的共同要求或模板。',docs,normal=['已定位相同的招标或共同来源'])
@@ -78,14 +109,14 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
  for i,a in enumerate(bids):
   for b in bids[i+1:]:
    if a['bidder']==b['bidder'] or a.get('file_id',a['ref'])==b.get('file_id',b['ref']):continue
-   x,y=a.get('text',''),b.get('text','');pair=[a,b];code=field(x,'证件编号|身份编号')
-   same=bool(re.fullmatch(r'[0-9A-Za-z]{15,18}',code)) and code==field(y,'证件编号|身份编号')
+   x,y=a.get('text',''),b.get('text','');pair=[a,b];code=_extract_id(x)
+   same=bool(re.fullmatch(r'[0-9A-Za-z]{15,18}',code)) and code==_extract_id(y)
    if same and not history(x) and not history(y):
-    for rule,pattern in [('R01',r'本次(?:编制人|办理人|授权代表)|本次职责[：:]\s*(?:编制|办理).*?(?:本次|本标段|投标)'),('R02',r'本次(?:拟派)?(?:项目经理|技术负责人|管理人员)')]:
+    for rule,pattern in [('R01',r'(?:本次|本项目)?(?:编制人|办理人|授权代表|委托代理人|受托人)|本次职责[：:]\s*(?:编制|办理).*?(?:本次|本标段|投标)|兹委托.{1,20}(?:参与|办理)本项目'),('R02',r'(?:本次|本项目)?拟派(?:项目经理|技术负责人|管理人员|施工员|安全员|质量员)|本次(?:项目经理|技术负责人|管理人员)')]:
      if re.search(pattern,x) and re.search(pattern,y):
       return result('risk','、'.join(sorted({a['bidder'],b['bidder']}))+'的本次'+('编制/办理记录' if rule=='R01' else '拟派管理人员记载')+'使用同一完整证件编号；已核对本次职责及标段，非仅同名或历史任职。',pair,rule,code,criteria=['两个不同投标人','本次职责明确','完整编号一致','相同标段'],normal=['已检查姓名巧合、历史职责和不同标段'])
-   account=field(x,'付款账户');payer=field(x,'付款户名')
-   if account and payer and account==field(y,'付款账户') and payer==field(y,'付款户名') and re.fullmatch(r'[0-9]{10,32}',account) and all('保证金' in t and re.search(r'(?:资金方向|交易方向)[：:]\s*(?:支出|转出)',t) for t in (x,y)):
+   account=field(x,PAYER_ACCOUNT_LABELS);payer=field(x,PAYER_NAME_LABELS)
+   if account and payer and account==field(y,PAYER_ACCOUNT_LABELS) and payer==field(y,PAYER_NAME_LABELS) and re.fullmatch(r'[0-9]{10,32}',account) and all('保证金' in t and re.search(r'(?:资金方向|交易方向|借贷标志)[：:]\s*(?:支出|转出|借方?)|(?:保证金)?(?:支出|转出|汇出|借方发生额)',t) for t in (x,y)):
     return result('risk','双方上传保证金记录记载相同完整付款账户和付款户名，均为本次保证金支出；不是相同收款账户。',pair,'R06',key(account,payer),criteria=['完整付款账户及户名一致','保证金性质','支出方向','项目标段一致'],normal=['已区分付款与收款'])
    for label in ('本项目名称','项目名称','项目编号','规范编号','要求参数'):
     v=field(x,label)
@@ -96,8 +127,8 @@ def judge(docs,kind='semantic',payload=None,scope='single',quote=None):
  # Explicit competitor content in a current compilation field, not general company mentions.
  owners={d.get('bidder') for d in bids}
  for a in bids:
-  text=a.get('text','');other=field(text,'本次编制单位|本次投标落款|本次投标人联系方式单位')
-  declared=field(text,'本次投标人名称|投标人名称')
+  text=a.get('text','');other=field(text,OTHER_COMPANY_LABELS)
+  declared=field(text,SELF_COMPANY_LABELS)
   if other and other in owners and other!=a['bidder'] and declared==a['bidder'] and not history(text):
    counterparts=[d for d in bids if d['bidder']==other]
    if counterparts:return result('risk',f"{a['bidder']}的本次投标声明仍记载自身，但本次编制/落款字段写入竞争投标人{other}；不是一般厂家或业绩名称引用。",[a,counterparts[0]],'R03',other,criteria=['本次自主字段','自身声明与竞争方字段同时存在','另一投标人有来源'],normal=['不是仅凭人工标注推断归属'])
@@ -200,10 +231,13 @@ def candidate_pairs(bids,extra_fields=()):
  for d in bids:
   if not d.get('bidder'):continue
   owners.setdefault(d['bidder'],d);text=d.get('text','')
-  for label in ('证件编号|身份编号','付款账户','本项目名称','项目名称','项目编号','规范编号','要求参数',*extra_fields):
+  for label in (ID_LABELS,PAYER_ACCOUNT_LABELS,'本项目名称','项目名称','项目编号','规范编号','要求参数',*extra_fields):
    value=field(text,label)
    if value:buckets[(label,value)].append(d)
-  for m in re.finditer(r'(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)',text):buckets[('calculation',m.groups())].append(d)
+  id_val=_extract_id(text)
+  if id_val:buckets[('extracted_id',id_val)].append(d)
+  for m in CALCULATION.finditer(text):buckets[('calculation',m.groups())].append(d)
+  for m in SUM_CALCULATION.finditer(text):buckets[('sum_calculation',(re.sub(r'\s+','',m[1]),m[2]))].append(d)
  seen=set()
  def valid(a,b):
   signature=tuple(sorted((a['ref'],b['ref'])))
@@ -213,7 +247,7 @@ def candidate_pairs(bids,extra_fields=()):
   for a,b in combinations(values,2):
    if valid(a,b):yield a,b
  for a in bids:
-  other=field(a.get('text',''),'本次编制单位|本次投标落款|本次投标人联系方式单位');b=owners.get(other)
+  other=field(a.get('text',''),OTHER_COMPANY_LABELS);b=owners.get(other)
   if b and valid(a,b):yield a,b
 
 
@@ -236,7 +270,7 @@ def scan(job,check):
   seen.add(decision['fact_key'])
  for a,b in candidate_pairs(bids):
   check()
-  if a['file_id']==b['file_id'] or not any(re.search(r'本次|保证金|[×*]|项目名称|项目编号|规范编号',d['text']) for d in (a,b)):continue
+  if a['file_id']==b['file_id'] or not any(re.search(r'本次|本项目|兹委托|盖章|落款|保证金|[×*+＋]|项目名称|项目编号|规范编号|身份证|证件号',d['text']) for d in (a,b)):continue
   decision=judge([a,b,*templates],scope=scope['mode'] if scope else 'unknown')
   if decision['decision']!='risk' or decision['fact_key'] in seen:continue
   seen.add(decision['fact_key']);store.publish(job['case_id'],job['revision'],job['input_key'],'discovery',{'title':decision['title'],'reason':decision['reason']},decision['evidence_ids'],stable_key=decision['fact_key']);n+=1
@@ -248,6 +282,37 @@ def scan(job,check):
   store.publish(job['case_id'],job['revision'],job['input_key'],'discovery',
                 {'title':coordination.TITLE,'reason':candidate['reason'],'coordination':candidate},refs,
                 stable_key=stable,_group_decision=pending)
+ # Cross-dimension aggregation per (lot_id, bidder_pair): combine >=2 independent
+ # non-explained signals into one investigation-ready candidate without inventing risk.
+ current_pubs=store.current(job['case_id'],input_key=job['input_key'])
+ pair_dims={}
+ for pub in current_pubs:
+  check()
+  if pub['kind'] not in ('semantic','visual','special','discovery'):continue
+  if pub['state']=='explained' or pub['payload'].get('cross_dimension'):continue
+  dec=pub['payload'].get('judgment') or {}
+  if dec.get('decision')=='explained':continue
+  subs=tuple(sorted(set(dec.get('subjects') or [])))
+  if len(subs)<2:continue
+  lot_id=dec.get('lot_id') or ''
+  dim=pub['kind']
+  for i_s in range(len(subs)):
+   for j_s in range(i_s+1,len(subs)):
+    pair_key=(lot_id,(subs[i_s],subs[j_s]))
+    entry=pair_dims.setdefault(pair_key,{'dims':set(),'refs':[]})
+    entry['dims'].add(dim)
+    for eid in pub.get('evidence_ids',[])[:4]:
+     if eid not in entry['refs'] and len(entry['refs'])<12:entry['refs'].append(eid)
+ for (lot_id,subs),entry in pair_dims.items():
+  if len(entry['dims'])<2 or not entry['refs']:continue
+  dim_labels={'semantic':'语义对应','visual':'图件复用','special':'特殊字段/计算对应','discovery':'专项发现'}
+  dim_names='、'.join(dim_labels.get(d,d) for d in sorted(entry['dims']))
+  stable=key('cross-dimension',lot_id,list(subs))
+  reason=f'{"、".join(subs)}在同标段同时存在多维度对应信号（{dim_names}），建议联合核查是否存在共同编制或围串标关联，并逐项排查正常解释。'
+  pending={**result('insufficient',reason,[{'ref':r} for r in entry['refs']]),'subjects':list(subs),'lot_id':lot_id,'fact_key':stable,'cross_dimension':True,'dimensions':sorted(entry['dims'])}
+  store.publish(job['case_id'],job['revision'],job['input_key'],'discovery',
+                {'title':f'{"、".join(subs)}跨维度协同核查候选','reason':reason,'cross_dimension':True,'dimensions':sorted(entry['dims'])},
+                entry['refs'],stable_key=stable,_group_decision=pending)
  current=store.current(job['case_id'],migration_key=job['input_key']);existing={r['stable_key'] for r in current if r['input_key']==job['input_key']}
  migrated=0
  for old in current:
@@ -380,10 +445,12 @@ def legacy_decision(cid,item,screen):
 def needs_investigation(cid,row,decision):
  if decision['decision']=='risk':return True
  if decision['decision']!='insufficient':return False
+ if decision.get('cross_dimension') or row.get('payload',{}).get('cross_dimension'):return True
+ if decision.get('ocr_candidate'):return True
  docs=documents(cid,row['evidence_ids']);bids=[d for d in docs if d['role']!='tender_template'];texts=[d['text'] for d in bids]
  if len(texts)<2 or all(ordinary(t) for t in texts):return False
  # Identity ambiguity is investigated only in explicit current roles, not all names.
- if all(re.search(r'本次(?:拟派|项目经理|编制|办理)',t) for t in texts):return True
+ if all(re.search(r'(?:本次|本项目)?(?:拟派|项目经理|编制|办理|授权代表|委托代理人)',t) for t in texts):return True
  # A text embedding or an isolated image match is never itself a reason to ask a user.
  if row['kind'] in ('visual','discovery'):return False
  shared=set(re.findall(r'\d+(?:\.\d+)?(?:米|台|人|天|小时|毫米|吨)',texts[0]))

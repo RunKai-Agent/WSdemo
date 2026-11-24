@@ -1,7 +1,6 @@
 """Append-only evidence/publications; jobs are tied to complete material manifests."""
-from backend.ingestion.limits import file_hash
+from backend.ingestion.limits import file_valid
 import hashlib,json,time,uuid
-from collections import OrderedDict
 from pathlib import Path
 from backend.db import db
 VERSION='material-analysis-v8-structure-segments'
@@ -9,15 +8,6 @@ def segment_profile():
  import os
  profile=os.getenv('BIAOZHENG_SEGMENTATION')
  return {'legacy':'legacy-220','structure-v7':'material-analysis-v7-structure-segments'}.get(profile,VERSION)
-_file_checks=OrderedDict()
-def file_valid(path,sha):
- try:
-  st=path.stat();key=(str(path),sha,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
-  if path.is_symlink() or not path.is_file():return False
-  if key not in _file_checks:_file_checks[key]=file_hash(path)==sha
-  while len(_file_checks)>512:_file_checks.popitem(last=False)
-  return _file_checks[key]
- except OSError:return False
 def dumps(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
 def digest(value):return hashlib.sha256(dumps(value).encode()).hexdigest()
 def install():

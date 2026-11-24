@@ -28,7 +28,7 @@ def request_context(state,phase='evidence'):
  run=store.check_run(state['run_id']);tasks=active_tasks(state)
  requested=set(e for h in tasks for e in h.get('evidence_ids',[]))
  for event in state.get('tool_history',[]):
-  if event.get('status')=='ok':requested.update(event.get('evidence_ids',[]))
+  if event.get('status')=='ok':requested.update(e for e in event.get('evidence_ids',[]) if isinstance(e,str) and e and not e.startswith('material-task:'))
  # Put explicitly opened sources first, then the current hypothesis, then
  # supplementary search material. All sources remain addressable by tools.
  opened=list(dict.fromkeys(
@@ -43,6 +43,12 @@ def request_context(state,phase='evidence'):
    with db() as c:
     newer=[r[0] for r in c.execute('SELECT id FROM evidence_records WHERE case_id=? AND file_id IN ('+','.join('?' for _ in supplementary)+') ORDER BY rowid DESC',(run['case_id'],*supplementary))]
    ids=list(dict.fromkeys(ids+newer))
+  templates=[d['id'] for d in active_documents(state) if d['role']=='tender_template']
+  if templates and phase=='conclusion':
+   with db() as c:
+    tpl_ids=[r[0] for r in c.execute('SELECT id FROM evidence_records WHERE case_id=? AND file_id IN ('+','.join('?' for _ in templates)+') ORDER BY rowid ASC LIMIT 8',(run['case_id'],*templates))]
+   ids=list(dict.fromkeys(ids+tpl_ids))
+   requested.update(tpl_ids)
  screens=state.get('summary',[])
  if not screens and any(h.get('task_kind')=='material_gap' for h in tasks):
   files={fid for h in tasks for fid in h.get('inputs',{}).get('file_ids',[])}
@@ -80,8 +86,9 @@ def request_context(state,phase='evidence'):
  addressable=set(state.get('evidence_ids',[]))|requested|set(calculations)
  for eid in ids:
   if used+300>=capacity:break
-  if eid not in addressable:continue
-  text=source_text(run['case_id'],eid)
+  if eid not in addressable or str(eid).startswith('material-task:'):continue
+  try:text=source_text(run['case_id'],eid)
+  except (ValueError,LookupError,OSError):continue
   # A tool page is persisted in the graph and its receipt. Re-send the
   # latest relevant page rather than concatenating every page ever opened.
   pages=state.get('read_ranges',{}).get(eid,[])

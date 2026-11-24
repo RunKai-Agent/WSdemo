@@ -164,8 +164,8 @@ def declared_metadata(case_id:str,file_id:str):
  if not row:raise HTTPException(404,'材料不存在')
  path=DATA_DIR/file_id
  if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(DATA_DIR.resolve()):raise HTTPException(404,'原件不存在')
- from backend.ingestion.limits import file_hash
- if file_hash(path)!=row['sha']:raise HTTPException(409,'原件哈希不一致')
+ from backend.ingestion.limits import file_valid
+ if not file_valid(path,row['sha']):raise HTTPException(409,'原件哈希不一致')
  try:result=extract_file_metadata(path if row['kind']=='.pdf' else path.read_bytes(),row['kind'])
  except ValueError as exc:raise HTTPException(422,str(exc))
  return {'source_type':'declared_file_metadata','file_id':file_id,'name':row['name'],'sha256':row['sha'],**result}

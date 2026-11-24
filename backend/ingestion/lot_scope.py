@@ -1,7 +1,8 @@
 """Project lot scope: use explicit tender evidence or a user decision, never absence."""
-import hashlib,json,re
+import json,re
 from backend.config import ROOT
 from backend.ingestion.auto_label import LOT
+from backend.ingestion.limits import file_valid
 
 WHOLE_PROJECT='__whole_project__'
 
@@ -12,7 +13,7 @@ def project_scope(c,case_id):
  for row in rows:
   path=ROOT/'data'/row['id']
   try:
-   if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=row['sha']:continue
+   if not file_valid(path,row['sha']):continue
   except OSError:continue
   if 'ocr_requires_review' in json.loads(row['quality_json']):continue
   blocks=json.loads(row['blocks_json']);cells=json.loads(row['cells_json'])

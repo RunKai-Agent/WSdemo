@@ -242,7 +242,7 @@ async function upload(e:Event){
  input.value='';if(!cid||!files.length)return;
  for(const file of files){
   if(selected!==cid)return;
-  if(file.size>(file.name.toLowerCase().endsWith('.pdf')?100:15)*1024*1024){toast(file.name+' 超过文件大小限制。',true);continue}
+  if(file.size>(file.name.toLowerCase().endsWith('.pdf')?300:15)*1024*1024){toast(file.name+' 超过文件大小限制。',true);continue}
   toast('正在上传 '+file.name);
   try{
    const result=await api(`/api/cases/${cid}/files/stream?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});

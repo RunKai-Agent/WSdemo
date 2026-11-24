@@ -17,8 +17,8 @@ cat >/etc/nginx/sites-available/biaozheng <<NGINX
 server {
  listen 80;
  server_name $domain;
- client_max_body_size 105m;
- client_body_timeout 300s;
+ client_max_body_size 310m;
+ client_body_timeout 900s;
  server_tokens off;
  add_header X-Content-Type-Options nosniff always;
  location / {
@@ -29,7 +29,7 @@ server {
   proxy_set_header X-Real-IP \$remote_addr;
   proxy_buffering off;
   proxy_request_buffering off;
-  proxy_send_timeout 300s;
+  proxy_send_timeout 900s;
   proxy_read_timeout 3600s;
  }
  location = /api/auth/login {

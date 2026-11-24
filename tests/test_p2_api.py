@@ -39,12 +39,15 @@ class P2ApiTests(unittest.TestCase):
   self.assertIn('error',r.json()[0]);self.assertFalse(self.client.get('/api/cases/'+cid).json()['files'])
 
  def test_rejects_pdf_over_page_limit(self):
-  from pypdf import PdfWriter
-  cid=self.client.post('/api/cases',json={'name':'页数限制'}).json()['id'];out=io.BytesIO();w=PdfWriter()
-  for _ in range(301):w.add_blank_page(width=50,height=50)
-  w.write(out)
+  # Page count hard limit removed; PDFs >300 pages within 300 MiB are accepted.
+  cid=self.client.post('/api/cases',json={'name':'超300页导入'}).json()['id'];out=io.BytesIO();c=Canvas(out,pagesize=(200,200))
+  for n in range(305):
+   c.drawString(20,100,f'Page {n+1}')
+   c.showPage()
+  c.save()
   r=self.client.post('/api/cases/'+cid+'/files',files={'files':('many.pdf',out.getvalue(),'application/pdf')})
-  self.assertIn('超过 300 页',r.json()[0]['error']);self.assertFalse(self.client.get('/api/cases/'+cid).json()['files'])
+  self.assertNotIn('error',r.json()[0]);self.assertEqual(r.json()[0]['pages'],305)
+  self.assertEqual(self.client.get('/api/cases/'+cid).json()['files'][0]['page_count'],305)
  def test_existing_material_can_be_indexed_without_overwrite(self):
   import hashlib,json
   cid=self.client.post('/api/cases',json={'name':'旧材料'}).json()['id'];raw='旧材料原文'.encode();fid='123456abcdef';(self.root/'data'/fid).write_bytes(raw)

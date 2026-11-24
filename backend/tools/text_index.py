@@ -25,6 +25,8 @@ def _db():
  from backend.db import database
  path=Path(database.DATA_DIR)/'s9-text-index.sqlite';path.parent.mkdir(parents=True,exist_ok=True)
  c=sqlite3.connect(path,timeout=10)
+ c.execute('PRAGMA journal_mode=WAL')
+ c.execute('PRAGMA synchronous=NORMAL')
  page_size=c.execute('PRAGMA page_size').fetchone()[0]
  c.execute('PRAGMA max_page_count='+str(256*1024*1024//page_size))
  c.execute('CREATE TABLE IF NOT EXISTS content_index(key TEXT PRIMARY KEY,kind TEXT NOT NULL,payload BLOB NOT NULL,used REAL NOT NULL)')
@@ -48,11 +50,13 @@ def cached(identity,kind,build,reference=None):
     raw=json.dumps(reference,ensure_ascii=False,sort_keys=True)
     c.execute('INSERT OR REPLACE INTO file_index VALUES(?,?,?,?)',(key('reference',identity,raw),identity,raw,time.time()))
    total=c.execute('SELECT COALESCE(SUM(length(payload)),0) FROM content_index').fetchone()[0]
-   for old,size in c.execute('SELECT key,length(payload) FROM content_index WHERE key<>? ORDER BY used',(identity,)).fetchall():
-    if total<=CACHE_BYTES:break
-    c.execute('DELETE FROM content_index WHERE key=?',(old,));total-=size
-   c.execute('DELETE FROM file_index WHERE content_key NOT IN (SELECT key FROM content_index)')
-   c.execute('DELETE FROM file_index WHERE key IN (SELECT key FROM file_index ORDER BY used DESC LIMIT -1 OFFSET 2000)')
+   if total>CACHE_BYTES:
+    for old,size in c.execute('SELECT key,length(payload) FROM content_index WHERE key<>? ORDER BY used',(identity,)).fetchall():
+     if total<=CACHE_BYTES:break
+     c.execute('DELETE FROM content_index WHERE key=?',(old,));total-=size
+    c.execute('DELETE FROM file_index WHERE content_key NOT IN (SELECT key FROM content_index)')
+   if reference is not None and c.execute('SELECT COUNT(*) FROM file_index').fetchone()[0]>2000:
+    c.execute('DELETE FROM file_index WHERE key IN (SELECT key FROM file_index ORDER BY used DESC LIMIT -1 OFFSET 2000)')
   return blob,hit
  finally:c.close()
 

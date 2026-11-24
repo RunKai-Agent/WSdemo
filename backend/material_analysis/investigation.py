@@ -24,30 +24,32 @@ def search(cid,query='',offset=0):
 # Rank business facts above cover text. A match here only selects excerpts for
 # discovery, never decides that a document contains a risk.
 DISCOVERY_TERMS=(
- ('维持较高报价','不再另作降价','报价安排','协调报价','不用另行压价','配合投标'),
- ('拟报','拟定报价','总价暂定','报价互通','未公开报价','报价复核'),
- ('版本整理','清单测算底稿','签审流转','共同编制'),
- ('协调支出','配合费用','协作费用','结算条件'),
- ('实际付款','付款回单'),
- ('开标金额','开标记录','报价合计','投标总价'),
+ ('维持较高报价','不再另作降价','报价安排','协调报价','不用另行压价','配合投标','陪标','陪跑','保底','统一下浮'),
+ ('拟报','拟定报价','总价暂定','报价互通','未公开报价','报价复核','底价参考','让利'),
+ ('版本整理','清单测算底稿','签审流转','共同编制','代编','挂靠','借用资质'),
+ ('协调支出','配合费用','协作费用','结算条件','好处费','补偿费'),
+ ('实际付款','付款回单','保证金','付方账号','付款账户'),
+ ('开标金额','开标记录','报价合计','投标总价','授权代表','委托代理人','落款'),
 )
 
 def discovery_sources(sources,query,search_rows,fact_rows):
  terms=[term.strip() for term in re.split(r'[,，;；\n、]+',query) if term.strip()]
  by_section={}
  for src in sources:
-  if src['role']!='supplement':continue
+  if src['role'] not in ('supplement','bid','quote'):continue
   payload=src['payload'];text=payload['text']
   topics=tuple(i for i,words in enumerate(DISCOVERY_TERMS) if any(word in text for word in words))
   if not topics:continue
   requested=any(term in src['name'] for term in terms)
+  is_supplement=int(src['role']=='supplement')
   numbers=len(re.findall(r'\d[\d,]*\.\d{2}',text))
-  # Prefer one solid excerpt per topic, allowing multiple topics per file.
+  # Prefer one solid excerpt per (topic, role), allowing bids/quotes and supplements to surface.
   row={'source':src['id'],'file':src['name'],'file_id':src['file_id'],'text':text}
   for topic in topics:
    matches=[i for i,word in enumerate(DISCOVERY_TERMS[topic]) if word in text]
-   score=(int(requested),-min(matches),len(matches),numbers,len(text))
-   if topic not in by_section or score>by_section[topic][0]:by_section[topic]=(score,row)
+   score=(int(requested),is_supplement,-min(matches),len(matches),numbers,len(text))
+   slot=(topic,src['role'])
+   if slot not in by_section or score>by_section[slot][0]:by_section[slot]=(score,row)
  chosen={row['source']:row for _,row in by_section.values()}
  # Include independently recorded amounts, when present in the text index.
  amounts={value.replace(',','') for row in chosen.values() for value in re.findall(r'\d[\d,]*\.\d{2}',row['text'])}
@@ -61,9 +63,10 @@ def discovery_sources(sources,query,search_rows,fact_rows):
  files={row['file_id'] for row in chosen.values()}
  for row in [*corroboration,*search_rows,*fact_rows]:
   fid=row.get('file_id',row.get('file'))
-  if row['source'] in chosen or fid in files:continue
+  if row['source'] in chosen:continue
+  if len(chosen)>=12:break
+  if fid in files and len(chosen)>=8:continue
   chosen[row['source']]=row;files.add(fid)
-  if len(chosen)>=8:break
  return [{k:row[k] for k in ('source','file','text') if k in row} for row in chosen.values()]
 
 def explained_source_sets(publications, allowed):
@@ -147,11 +150,11 @@ def prepare(s):
       task['evidence_ids']=list(dict.fromkeys([*task['evidence_ids'],*refs]))
       all_ids.update(refs)
    allowed={r['source'] for r in chosen}
-   response=call_json(s['run_id'],'依据已读材料提出至多2个未被已有任务覆盖的新假设。返回JSON {"hypotheses":[{"statement":"具体可验证的事实问题","evidence_ids":["已读来源ID"],"normal_explanations":["应排除的正常解释"]}]}。必须组合至少两份附件中的明确事实，只问已上传记录之间可核对的字段对应/冲突。禁止将工商股权、社保劳动关系、银行验真、合规或违法判断列成任务；不得为排除这些假设要求未提供的外部材料。相同编号只能核对编号记载，别名只核对声明对应，不能凭同名认定同一人。正常解释限当前材料里的主体、岗位、时间、标段或共同模板。找不到新问题时返回空数组。已读字段对应尚未经过任务核实，可以提出核对字段对应关系的假设；不需要先证明异常才提出。这里只提出待验证假设，不给结论。',{'phase':'planning','question':str(query.get('question',''))[:300],'sources':chosen,'existing_tasks':[h['statement'] for h in tasks][:10],'already_explained':[{'title':p['payload'].get('title'),'reason':p['payload'].get('reason'),'sources':[ref for ref in p['evidence_ids'] if ref in allowed]} for p in publications if p['state']=='explained'][:4]})
+   response=call_json(s['run_id'],'依据已读材料提出至多4个未被已有任务覆盖的新假设。返回JSON {"hypotheses":[{"statement":"具体可验证的事实问题","evidence_ids":["已读来源ID"],"normal_explanations":["应排除的正常解释"]}]}。必须组合至少两份附件中的明确事实，只问已上传记录之间可核对的字段对应/冲突。禁止将工商股权、社保劳动关系、银行验真、合规或违法判断列成任务；不得为排除这些假设要求未提供的外部材料。相同编号只能核对编号记载，别名只核对声明对应，不能凭同名认定同一人。正常解释限当前材料里的主体、岗位、时间、标段或共同模板。找不到新问题时返回空数组。已读字段对应尚未经过任务核实，可以提出核对字段对应关系的假设；不需要先证明异常才提出。这里只提出待验证假设，不给结论。',{'phase':'planning','question':str(query.get('question',''))[:300],'sources':chosen,'existing_tasks':[h['statement'] for h in tasks][:10],'already_explained':[{'title':p['payload'].get('title'),'reason':p['payload'].get('reason'),'sources':[ref for ref in p['evidence_ids'] if ref in allowed]} for p in publications if p['state']=='explained'][:4]})
    discovery.update(checked=True,queries=[q])
    seen_sources=set()
    explained_sets=explained_source_sets(publications,allowed)
-   for h in response.get('hypotheses',[])[:2]:
+   for h in response.get('hypotheses',[])[:4]:
     if not isinstance(h,dict):continue
     refs=list(dict.fromkeys(h.get('evidence_ids',[])))
     if len(refs)<2 or not set(refs)<=allowed or not all(store.verify(cid,e) for e in refs):continue
