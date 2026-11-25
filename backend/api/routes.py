@@ -209,9 +209,14 @@ def file_parse(fid:str):
 def delete_file(case_id:str,file_id:str):
  from backend.demo.service import guard as guard_demo
  from backend.db import database
+ from backend.db.case_purge import _open as _open_aux, _checkpoint as _wal_checkpoint, _unlink as _safe_unlink, _clean_auxiliary
  guard_demo(case_id)
  if not re.fullmatch(r'[0-9a-f]{12}',file_id):raise HTTPException(404,'文件不存在')
+ data_root=Path(database.DATA_DIR).resolve()
+ orphan_regions=set()
+ agent_threads=set()
  with db() as c:
+  c.execute('PRAGMA secure_delete=ON')
   c.execute('BEGIN IMMEDIATE')
   c.execute('PRAGMA defer_foreign_keys=ON')
   if not c.execute('SELECT 1 FROM files WHERE id=? AND case_id=?',(file_id,case_id)).fetchone():
@@ -222,6 +227,10 @@ def delete_file(case_id:str,file_id:str):
     placeholders=','.join('?' for _ in states)
     if c.execute(f'SELECT 1 FROM "{table}" WHERE case_id=? AND status IN ({placeholders}) LIMIT 1',(case_id,*states)).fetchone():
      raise HTTPException(409,'当前项目有进行中的解析或调查任务，请等待完成或取消后再删除材料')
+  if 'material_sources' in existing_tables:
+   orphan_regions={r[0] for r in c.execute("SELECT DISTINCT json_extract(payload_json,'$.image_hash') FROM material_sources WHERE kind='region' AND case_id=? AND file_id=?",(case_id,file_id)) if r[0]}
+  if 'agent_runs' in existing_tables:
+   agent_threads={r[0] for r in c.execute('SELECT thread_id FROM agent_runs WHERE case_id=?',(case_id,)) if r[0]}
   ev_ids=[r[0] for r in c.execute('SELECT id FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,file_id))] if 'evidence_records' in existing_tables else []
   if ev_ids:
    ph=','.join('?' for _ in ev_ids)
@@ -237,11 +246,57 @@ def delete_file(case_id:str,file_id:str):
    if tbl in existing_tables:
     col='job_id' if tbl=='parse_page_checkpoints' else 'id'
     c.execute(f'DELETE FROM "{tbl}" WHERE {col}=?',(file_id,))
+  # Purge stale screening & deep-investigation snapshots for this case so no excerpts
+  # or derived conclusions from the deleted file survive or affect future runs.
+  for parent,key,children in (
+   ('agent_runs','run_id',('agent_events','agent_task_queue','agent_tool_receipts','agent_model_receipts','agent_budget_batches','agent_budget_reservations','material_explorations')),
+   ('s9_jobs','job_id',('s9_batches','s9_publications')),
+   ('case_finding_versions','version_id',('finding_reviews',)),
+   ('findings','finding_id',('finding_versions',)),
+  ):
+   if parent in existing_tables:
+    for child in children:
+     if child in existing_tables:
+      c.execute(f'DELETE FROM "{child}" WHERE "{key}" IN (SELECT id FROM "{parent}" WHERE case_id=?)',(case_id,))
+  for stale_tbl in ('findings','finding_lifecycle','finding_history','review_history','case_finding_versions','runs','s9_jobs','material_publications','material_analysis_jobs','material_index_versions','material_search_versions','investigation_assessments','investigation_assessment_history','agent_runs','case_reports'):
+   if stale_tbl in existing_tables:
+    cols={r[1] for r in c.execute(f'PRAGMA table_info("{stale_tbl}")')}
+    if 'case_id' in cols:c.execute(f'DELETE FROM "{stale_tbl}" WHERE case_id=?',(case_id,))
+  for cache in ('deterministic_cache','s9_pair_results','material_vectors'):
+   if cache in existing_tables:c.execute(f'DELETE FROM "{cache}"')
+  if 's9_text_objects' in existing_tables:
+   if 's9_batches' in existing_tables:
+    c.execute("""WITH RECURSIVE retained(id) AS (
+     SELECT DISTINCT j.value FROM s9_batches b, json_tree(b.result_json) j WHERE j.key='$ref' AND j.type='text'
+     UNION
+     SELECT j.value FROM retained r JOIN s9_text_objects o ON o.id=r.id, json_tree(o.payload_json) j WHERE j.key='$ref' AND j.type='text'
+    ) DELETE FROM s9_text_objects WHERE id NOT IN (SELECT id FROM retained)""")
+   else:
+    c.execute('DELETE FROM s9_text_objects')
+  if 'material_sources' in existing_tables and orphan_regions:
+   still_used={r[0] for r in c.execute("SELECT DISTINCT json_extract(payload_json,'$.image_hash') FROM material_sources WHERE kind='region'") if r[0]}
+   orphan_regions-=still_used
   c.execute('DELETE FROM files WHERE id=? AND case_id=?',(file_id,case_id))
   c.execute('UPDATE case_revisions SET revision=revision+1 WHERE case_id=?',(case_id,))
- source=Path(database.DATA_DIR)/file_id
- if source.exists() and not source.is_symlink() and source.resolve().is_relative_to(Path(database.DATA_DIR).resolve()):
+ with db() as c:
+  try:_wal_checkpoint(c)
+  except OSError:pass
+ source=data_root/file_id
+ if source.exists() and not source.is_symlink() and source.resolve().is_relative_to(data_root):
   source.unlink(missing_ok=True)
+ staging=data_root/'parse-staging'/file_id
+ if staging.exists() and not staging.is_symlink() and staging.resolve().is_relative_to(data_root):
+  staging.unlink(missing_ok=True)
+ if orphan_regions and (data_root/'material-regions').is_dir():
+  _safe_unlink(data_root/'material-regions',orphan_regions,'[0-9a-f]{64}')
+ for aux_name in ('s9-text-index.sqlite','agent-checkpoints.sqlite'):
+  aux_path=data_root/aux_name
+  if aux_path.is_file() and not aux_path.is_symlink():
+   try:
+    with _open_aux(aux_path) as ac:
+     aux_tables={r[0] for r in ac.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    _clean_auxiliary(aux_path,aux_tables,agent_threads)
+   except Exception:pass
  return {'status':'deleted','file_id':file_id}
 
 @router.get('/api/files/{fid}')

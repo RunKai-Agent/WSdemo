@@ -79,3 +79,49 @@ class P2ApiTests(unittest.TestCase):
   d=self.client.delete(f"/api/cases/{cid}/failures/{failures[0]['id']}")
   self.assertEqual(d.status_code,200,d.text)
   self.assertEqual(self.client.get(f'/api/cases/{cid}').json()['file_failures'],[])
+ def test_delete_file_erases_regions_and_text_index(self):
+  import json,sqlite3
+  from backend.db import db
+  cid=self.client.post('/api/cases',json={'name':'彻底清理'}).json()['id']
+  raw='删除测试材料内容'.encode('utf-8')
+  keep_raw='保留测试材料内容'.encode('utf-8')
+  r=self.client.post(f'/api/cases/{cid}/files',files=[('files',('del.txt',raw,'text/plain')),('files',('keep.txt',keep_raw,'text/plain'))]);self.assertEqual(r.status_code,200)
+  files_by_name={f['name']:f['id'] for f in self.client.get(f'/api/cases/{cid}').json()['files']}
+  fid,keep_fid=files_by_name['del.txt'],files_by_name['keep.txt']
+  region_hash='a'*64
+  region_dir=self.root/'data'/'material-regions';region_dir.mkdir(parents=True,exist_ok=True)
+  region_file=region_dir/region_hash;region_file.write_bytes(b'fake-region')
+  with db() as c:
+   c.execute("CREATE TABLE IF NOT EXISTS material_sources(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,file_id TEXT NOT NULL,revision INTEGER NOT NULL,kind TEXT NOT NULL,file_sha TEXT NOT NULL,payload_json TEXT NOT NULL)")
+   c.execute("INSERT INTO material_sources VALUES('s1',?,?,1,'region','sha',?)",(cid,fid,json.dumps({'image_hash':region_hash})))
+   c.execute("CREATE TABLE IF NOT EXISTS agent_runs(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,thread_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL)")
+   c.execute("INSERT INTO agent_runs VALUES('run1',?,1,'thread-1','completed')",(cid,))
+  idx_path=self.root/'data'/'s9-text-index.sqlite'
+  with sqlite3.connect(idx_path) as ac:
+   ac.execute('CREATE TABLE IF NOT EXISTS content_index(key TEXT PRIMARY KEY,kind TEXT NOT NULL,payload BLOB NOT NULL,used REAL NOT NULL)')
+   ac.execute('CREATE TABLE IF NOT EXISTS file_index(key TEXT PRIMARY KEY,content_key TEXT NOT NULL,reference_json TEXT NOT NULL,used REAL NOT NULL)')
+   ac.execute("INSERT INTO content_index VALUES('k1','pdf',?,'1.0')",(b'cached-text',))
+   ac.execute("INSERT INTO file_index VALUES('f1','k1','{}',1.0)")
+   ac.commit()
+  ckpt_path=self.root/'data'/'agent-checkpoints.sqlite'
+  with sqlite3.connect(ckpt_path) as ac:
+   ac.execute('CREATE TABLE IF NOT EXISTS checkpoints(thread_id TEXT NOT NULL)')
+   ac.execute('CREATE TABLE IF NOT EXISTS writes(thread_id TEXT NOT NULL)')
+   ac.execute("INSERT INTO checkpoints VALUES('thread-1')")
+   ac.execute("INSERT INTO writes VALUES('thread-1')")
+   ac.commit()
+  d=self.client.delete(f'/api/cases/{cid}/files/{fid}');self.assertEqual(d.status_code,200,d.text)
+  self.assertFalse((self.root/'data'/fid).exists())
+  self.assertTrue((self.root/'data'/keep_fid).exists())
+  self.assertFalse(region_file.exists())
+  with db() as c:
+   self.assertIsNone(c.execute('SELECT 1 FROM document_parses WHERE file_id=?',(fid,)).fetchone())
+   self.assertIsNotNone(c.execute('SELECT 1 FROM document_parses WHERE file_id=?',(keep_fid,)).fetchone())
+   self.assertIsNone(c.execute('SELECT 1 FROM material_sources WHERE file_id=?',(fid,)).fetchone())
+   self.assertIsNone(c.execute('SELECT 1 FROM agent_runs WHERE case_id=?',(cid,)).fetchone())
+  with sqlite3.connect(idx_path) as ac:
+   self.assertEqual(ac.execute('SELECT COUNT(*) FROM content_index').fetchone()[0],0)
+   self.assertEqual(ac.execute('SELECT COUNT(*) FROM file_index').fetchone()[0],0)
+  with sqlite3.connect(ckpt_path) as ac:
+   self.assertEqual(ac.execute('SELECT COUNT(*) FROM checkpoints').fetchone()[0],0)
+   self.assertEqual(ac.execute('SELECT COUNT(*) FROM writes').fetchone()[0],0)
