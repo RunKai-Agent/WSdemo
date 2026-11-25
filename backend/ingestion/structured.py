@@ -107,7 +107,7 @@ def parse_pdf(raw:bytes|Path, progress=None, *, committed=(), checkpoint=None) -
                                 img_bbox=_bbox(bounds,w,h)
                                 if (img_bbox[2]-img_bbox[0])*(img_bbox[3]-img_bbox[1])<0.015:
                                     continue
-                                if embedded_ocr_count>=MAX_EMBEDDED_IMAGE_OCR:
+                                if MAX_EMBEDDED_IMAGE_OCR is not None and embedded_ocr_count>=MAX_EMBEDDED_IMAGE_OCR:
                                     embedded_limit_hit=True;unchecked_images=True;break
                                 bitmap=obj.get_bitmap()
                                 img=bitmap.to_pil().convert('RGB').copy()
@@ -118,7 +118,7 @@ def parse_pdf(raw:bytes|Path, progress=None, *, committed=(), checkpoint=None) -
                                     img.close();img=None;continue
                                 seen_image_hashes.add(sig)
                                 if ImageStat.Stat(img.convert('L')).stddev[0]<8.0:
-                                    unchecked_images=True;img.close();img=None;continue
+                                    img.close();img=None;continue
                                 embedded_candidates.append((img,img_bbox))
                                 embedded_ocr_count+=1
                                 img=None
@@ -161,8 +161,6 @@ def parse_pdf(raw:bytes|Path, progress=None, *, committed=(), checkpoint=None) -
                                     max(0,min(1,ix0+max(xs)*(ix1-ix0))),max(0,min(1,iy0+max(ys)*(iy1-iy0)))]
                             raw_lines.append((value,mapped))
                         effective=_effective_image_ocr_lines(raw_lines)
-                        if not effective:
-                            unchecked_images=True
                         for value,mapped in effective:
                             norm_val=re.sub(r'\s+','',value)
                             if norm_val and norm_val in norm_existing:
@@ -183,7 +181,7 @@ def parse_pdf(raw:bytes|Path, progress=None, *, committed=(), checkpoint=None) -
             mixed=bool(text.strip() and any(b['method']=='pdf_text' for b in page_blocks) and has_images and unchecked_images)
             if mixed:
                 for block in page_blocks:block['quality_flags'].append('mixed_pdf_image_unchecked')
-            pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'status':'partial' if (mixed or embedded_candidates) else ('ok' if text.strip() else 'no_text')})
+            pages.append({'location':f'第 {i+1} 页','text':text,'width':w,'height':h,'rotation':rotation,'has_images':bool(has_images),'status':'partial' if (mixed or embedded_candidates) else ('ok' if text.strip() else 'no_text')})
             blocks.extend(page_blocks)
             if checkpoint: checkpoint(i+1,total,pages[-1],page_blocks)
             if progress: progress(i+1,total)

@@ -32,6 +32,19 @@ class P2ApiTests(unittest.TestCase):
    jobs=conn.execute("SELECT status,pages_done,pages_total FROM parse_jobs ORDER BY rowid").fetchall()
    self.assertEqual([tuple(j) for j in jobs],[('completed',1,1),('completed',1,1)])
   parsed=self.client.get('/api/files/'+docs[0]['id']+'/parse').json();self.assertTrue(parsed['blocks']);self.assertIn('Source evidence',parsed['blocks'][0]['text']);self.assertEqual(parsed['blocks'][0]['page'],1);self.assertEqual(len(parsed['blocks'][0]['bbox']),4)
+  dl=self.client.get('/api/files/'+docs[0]['id']+'?download=1')
+  self.assertEqual(dl.status_code,200);self.assertIn('attachment',dl.headers.get('content-disposition',''));self.assertEqual(dl.content,raw)
+  # Duplicate upload of same filename + same content in same case must be rejected
+  dup=self.client.post('/api/cases/'+cid+'/files',files={'files':('A.pdf',raw,'application/pdf')})
+  self.assertIn('已导入',dup.json()[0].get('error',''))
+  # Single-file deletion removes file and allows re-upload, without corrupting hard-linked B.pdf
+  del_r=self.client.delete(f"/api/cases/{cid}/files/{docs[0]['id']}")
+  self.assertEqual(del_r.status_code,200)
+  remaining=self.client.get('/api/cases/'+cid).json()['files']
+  self.assertEqual([d['name'] for d in remaining],['B.pdf'])
+  self.assertEqual((self.root/'data'/docs[1]['id']).read_bytes(),raw)
+  reup=self.client.post('/api/cases/'+cid+'/files',files={'files':('A.pdf',raw,'application/pdf')})
+  self.assertNotIn('error',reup.json()[0])
  def test_encrypted_and_oversized_pdf_fail(self):
   from pypdf import PdfWriter
   cid=self.client.post('/api/cases',json={'name':'限制'}).json()['id'];out=io.BytesIO();w=PdfWriter();w.add_blank_page(width=100,height=100);w.encrypt('password');w.write(out)

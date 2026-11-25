@@ -80,14 +80,17 @@ async def enqueue_stream(cid,filename,chunks):
         if size == 0:
             raise ValueError('文件为空')
         pages = await asyncio.to_thread(_count_pages,path) if ext=='.pdf' else 0
+        sha_hex = digest.hexdigest()
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
             if not c.execute('SELECT 1 FROM cases WHERE id=?',(cid,)).fetchone() or c.execute('SELECT 1 FROM deleted_cases WHERE case_id=?',(cid,)).fetchone():
                 raise ValueError('项目不存在')
+            if c.execute('SELECT 1 FROM files WHERE case_id=? AND sha=? AND name=? LIMIT 1',(cid,sha_hex,name)).fetchone() or c.execute("""SELECT 1 FROM parse_jobs j JOIN parse_uploads u ON u.id=j.id WHERE j.case_id=? AND u.sha=? AND j.name=? AND j.status IN ('queued','running','interrupted') LIMIT 1""",(cid,sha_hex,name)).fetchone():
+                raise ValueError('该文件已导入，请勿重复上传')
             c.execute('INSERT INTO parse_jobs(id,case_id,name,status,pages_total) VALUES(?,?,?,?,?)',
                 (job,cid,name,'queued',pages))
             c.execute('INSERT INTO parse_uploads(id,case_id,kind,sha,bytes) VALUES(?,?,?,?,?)',
-                (job,cid,ext,digest.hexdigest(),size))
+                (job,cid,ext,sha_hex,size))
         committed = True
         return {'name':name,'task_id':job,'status':'queued','pages_total':pages}
     except ValueError as exc:

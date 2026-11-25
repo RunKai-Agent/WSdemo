@@ -58,7 +58,7 @@ def build(cid,check=lambda:None):
    # marks text-only pages with status='ok'. Skip re-parsing proven image-free pages.
    candidate_pages=None
    if parsed_pages:
-    candidate_pages=[idx for idx,meta in enumerate(parsed_pages) if meta.get('status')!='ok' or (idx+1) in ocr_pages]
+    candidate_pages=[idx for idx,meta in enumerate(parsed_pages) if meta.get('has_images') or meta.get('status')!='ok' or (idx+1) in ocr_pages]
    if candidate_pages is not None and not candidate_pages:
     continue
    with PDFIUM_LOCK:

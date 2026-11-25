@@ -35,8 +35,8 @@ def propose(name,parsed):
   bid_attachment|=bool(BID_ATTACHMENT.fullmatch(clean))
   bid_support_attachment|=bool(BID_SUPPORT_ATTACHMENT.fullmatch(clean))
   public_attachment|=bool(PUBLIC_ATTACHMENT.fullmatch(clean))
-  if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})招标文件(?:模板)?$',clean):roles.add('tender_template')
-  if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标文件|施工关键方案附件|施工组织关键方案说明)(?:[（(].*[）)])?$',clean):roles.add('bid')
+  if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:招标|谈判采购|竞争性谈判|竞争性磋商|询价采购|采购)文件(?:模板|发售稿|正式稿)?$',clean):roles.add('tender_template')
+  if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标文件|(?:谈判|磋商|询价)?响应文件|施工关键方案附件|施工组织关键方案说明)(?:[（(].*[）)])?$',clean):roles.add('bid')
   if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标报价书|投标报价表|报价明细|报价文件|报价表)(?:[（(].*[）)])?$',clean):roles.add('quote')
   # Cover subtitles and volumes are part of a title, not conflicting document roles.
   if len(clean)<=100 and re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60}投标文件(?:[（(]?(?:商务技术卷|商务技术部分|商务卷|技术卷|商务部分|技术部分|正本|副本)[）)]?)+',clean):roles.add('bid')
@@ -94,15 +94,19 @@ def propose(name,parsed):
  bidder=next(iter(names)) if len(names)==1 else ''
  lot=next(iter(lots)) if len(lots)==1 else ''
  quote_basis='unit_price' if '单价' in headers and '合价' not in headers else 'line_total' if '合价' in headers and '单价' not in headers else ''
- if role=='unconfirmed':review.append('材料类型未识别或存在冲突')
- if role in ('bid','quote') and not bidder:review.append('投标人未识别或存在冲突')
+ role_names={'tender_template':'招标模板','bid':'投标文件','quote':'报价表','supplement':'补充材料','history':'历史材料'}
+ if role=='unconfirmed':
+  if not roles:review.append('未能自动识别材料类型，请手动选择')
+  else:review.append('同时匹配到多种材料类型（'+'、'.join(role_names.get(r,r) for r in sorted(roles))+'），请手动确认')
+ if role in ('bid','quote') and not bidder:
+  if not names:review.append('未能自动识别投标人，请手动填写')
+  else:review.append('识别到多个投标人候选，存在冲突，请手动确认')
  if role in ('bid','quote') and not lot:review.append('标段未识别或存在冲突')
  if role=='quote' and not quote_basis:review.append('报价口径未明确')
- ocr=any(b.get('method')=='ocr' for b in blocks)
- if ocr:review.append('OCR 自动识别结果需对照原件核验')
- if parsed.get('quality_flags'):
-  labels={'legacy_doc_converted':'旧版 DOC 经系统转换，格式与内容需核对','docx_images_unchecked':'部分 Word 图片无法识别','docx_images_limit':'Word 图片超过10张，未全部识别','docx_headers_footers_unchecked':'Word 页眉页脚尚未覆盖','docx_other_parts_unchecked':'Word 脚注、尾注或批注尚未覆盖','docx_external_links_unchecked':'Word 外部链接未读取','docx_tracked_changes_unchecked':'Word 修订内容需核对','ocr_requires_review':'扫描文字待核验','image_quality_unverified':'图片清晰度待核验','mixed_pdf_image_unchecked':'PDF 中的图片尚未覆盖'}
-  review.append('解析存在覆盖限制：'+'、'.join(labels.get(x,x) for x in parsed['quality_flags']))
+ visible_flags=[x for x in parsed.get('quality_flags',[]) if x not in ('legacy_doc_converted','docx_external_links_unchecked','ocr_requires_review')]
+ if visible_flags:
+  labels={'docx_images_unchecked':'部分 Word 图片无法识别','docx_images_limit':'Word 图片未全部识别','docx_headers_footers_unchecked':'Word 页眉页脚尚未覆盖','docx_other_parts_unchecked':'Word 脚注、尾注或批注尚未覆盖','docx_tracked_changes_unchecked':'Word 修订内容需核对','image_quality_unverified':'图片清晰度待核验','mixed_pdf_image_unchecked':'部分 PDF 图片无法识别'}
+  review.append('解析存在未覆盖内容：'+'、'.join(labels.get(x,x) for x in visible_flags))
  return {'role':role,'bidder_id':bidder,'lot_id':lot,'quote_basis':quote_basis,'needs_review':bool(review),'reasons':review,'recognition_notes':notes,'basis':'文件名及解析字段' if any('文件名' in x for x in review) or not BIDDER.search('\n'.join(lines)) and bool(compilers) and bidder else '解析字段'}
 
 def apply_labels(case_id,file_id,name,parsed):

@@ -80,8 +80,8 @@ def case(case_id:str):
     notes=annotation.get('recognition_notes',[])
     annotation['recognition_notes']=list(dict.fromkeys([*notes,*(x for x in stored_reasons if x in LEGACY_RECOGNITION_NOTES)]))
     reasons=[x for x in stored_reasons if x not in LEGACY_RECOGNITION_NOTES]
-    if f['role']!='unconfirmed':reasons=[x for x in reasons if x!='材料类型未识别或存在冲突']
-    if f['bidder_id']:reasons=[x for x in reasons if x!='投标人未识别或存在冲突']
+    if f['role']!='unconfirmed':reasons=[x for x in reasons if x not in ('材料类型未识别或存在冲突','未能自动识别材料类型，请手动选择') and not x.startswith('同时匹配到多种材料类型')]
+    if f['bidder_id']:reasons=[x for x in reasons if x not in ('投标人未识别或存在冲突','未能自动识别投标人，请手动填写','识别到多个投标人候选，存在冲突，请手动确认')]
     reasons=[x for x in reasons if x!='标段未识别或存在冲突']
     if f['role'] in ('bid','quote'):
      if scope['mode']=='multi' and not f['lot_id']:reasons.append('请选择材料所属标段')
@@ -195,12 +195,51 @@ def file_parse(fid:str):
  if not r:raise HTTPException(404,'暂无结构化解析结果')
  return {'file_id':fid,'version':r['parser_version'],'blocks':json.loads(r['blocks_json']),'cells':json.loads(r['cells_json']),'quality_flags':json.loads(r['quality_json'])}
 
+@router.delete('/api/cases/{case_id}/files/{file_id}')
+def delete_file(case_id:str,file_id:str):
+ from backend.demo.service import guard as guard_demo
+ from backend.db import database
+ guard_demo(case_id)
+ if not re.fullmatch(r'[0-9a-f]{12}',file_id):raise HTTPException(404,'文件不存在')
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  c.execute('PRAGMA defer_foreign_keys=ON')
+  if not c.execute('SELECT 1 FROM files WHERE id=? AND case_id=?',(file_id,case_id)).fetchone():
+   raise HTTPException(404,'文件不存在')
+  existing_tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+  for table,states in (('s9_jobs',('queued','running','paused')),('agent_runs',('queued','running','waiting_input','recoverable')),('material_analysis_jobs',('queued','running')),('parse_jobs',('queued','running'))):
+   if table in existing_tables:
+    placeholders=','.join('?' for _ in states)
+    if c.execute(f'SELECT 1 FROM "{table}" WHERE case_id=? AND status IN ({placeholders}) LIMIT 1',(case_id,*states)).fetchone():
+     raise HTTPException(409,'当前项目有进行中的解析或调查任务，请等待完成或取消后再删除材料')
+  ev_ids=[r[0] for r in c.execute('SELECT id FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,file_id))] if 'evidence_records' in existing_tables else []
+  if ev_ids:
+   ph=','.join('?' for _ in ev_ids)
+   for tbl in ('confirmed_bidder_names','confirmed_bidder_identifiers','auto_bidder_names','auto_bidder_identifiers','quote_counterevidence'):
+    if tbl in existing_tables:c.execute(f'DELETE FROM "{tbl}" WHERE evidence_id IN ({ph})',ev_ids)
+  for tbl in existing_tables:
+   if tbl=='files':continue
+   cols={r[1] for r in c.execute(f'PRAGMA table_info("{tbl}")')}
+   if 'file_id' in cols:
+    if 'case_id' in cols:c.execute(f'DELETE FROM "{tbl}" WHERE case_id=? AND file_id=?',(case_id,file_id))
+    else:c.execute(f'DELETE FROM "{tbl}" WHERE file_id=?',(file_id,))
+  for tbl in ('parse_page_checkpoints','parse_uploads','parse_jobs'):
+   if tbl in existing_tables:
+    col='job_id' if tbl=='parse_page_checkpoints' else 'id'
+    c.execute(f'DELETE FROM "{tbl}" WHERE {col}=?',(file_id,))
+  c.execute('DELETE FROM files WHERE id=? AND case_id=?',(file_id,case_id))
+  c.execute('UPDATE case_revisions SET revision=revision+1 WHERE case_id=?',(case_id,))
+ source=Path(database.DATA_DIR)/file_id
+ if source.exists() and not source.is_symlink() and source.resolve().is_relative_to(Path(database.DATA_DIR).resolve()):
+  source.unlink(missing_ok=True)
+ return {'status':'deleted','file_id':file_id}
+
 @router.get('/api/files/{fid}')
-def file(fid:str):
+def file(fid:str,download:bool=False):
  with db() as c:row=c.execute('SELECT name,kind FROM files WHERE id=?',(fid,)).fetchone()
  source = ROOT / 'data' / fid
  if not re.fullmatch(r'[0-9a-f]{12}',fid) or not row or source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to((ROOT / 'data').resolve()): raise HTTPException(404,'文件不存在')
- return FileResponse(source,media_type={'.pdf':'application/pdf','.doc':'application/msword','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}.get(row['kind'],'application/octet-stream'),filename=row['name'],content_disposition_type='inline')
+ return FileResponse(source,media_type={'.pdf':'application/pdf','.doc':'application/msword','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}.get(row['kind'],'application/octet-stream'),filename=row['name'],content_disposition_type='attachment' if download else 'inline')
 
 @router.get('/api/files/{fid}/image-preview')
 def image_preview(fid:str):

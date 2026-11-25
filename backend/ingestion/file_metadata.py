@@ -65,12 +65,21 @@ def extract_file_metadata(raw:bytes|Path,extension:str):
      for label,attr,pid in [('author','author',4),('last_modified_by','last_saved_by',8),('creator','creating_application',18)]:
       value=getattr(meta,attr,None)
       if isinstance(value,bytes):
+       # MS-OLEPS VT_LPSTR / VT_LPWSTR values are NUL-terminated; strip trailing
+       # padding or adjacent stream bytes exposed by WPS / legacy writers.
+       if encoding in ('utf-16-le','utf-16-be'):
+        idx=next((i for i in range(0,len(value)-1,2) if value[i:i+2]==b'\x00\x00'),None)
+        if idx is not None:value=value[:idx]
+       else:
+        value=value.split(b'\x00',1)[0]
        try:value=value.decode(encoding,errors='strict')
        except (UnicodeError,LookupError):
         result['warnings'].append('DOC 属性编码无法确认：'+label)
         if label=='author':result['author_read_error']=True
         continue
-      if value and str(value).strip():result['fields'][label]={'value':str(value)[:2000],'location':f'DOC SummaryInformation PIDSI_{"AUTHOR" if pid==4 else "LASTAUTHOR" if pid==8 else "APPNAME"}'}
+      if isinstance(value,str):
+       value=value.split('\x00',1)[0]
+      if value and str(value).strip():result['fields'][label]={'value':str(value).strip()[:2000],'location':f'DOC SummaryInformation PIDSI_{"AUTHOR" if pid==4 else "LASTAUTHOR" if pid==8 else "APPNAME"}'}
   elif extension=='.docx':
    from .docx_parser import safe_zip,xml_read
    with safe_zip(raw) as archive:

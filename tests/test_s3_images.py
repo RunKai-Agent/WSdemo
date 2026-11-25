@@ -12,11 +12,16 @@ class ImageParserTests(unittest.TestCase):
   b=io.BytesIO();Image.new('RGB',(20,20),'white').save(b,format='PNG')
   with self.assertRaises(ValueError):parse_structured(b.getvalue(),'.jpg')
  def test_mixed_pdf_warns(self):
+  from unittest.mock import patch
   from reportlab.pdfgen.canvas import Canvas
   from reportlab.lib.utils import ImageReader
   png=io.BytesIO();Image.new('RGB',(100,100),'white').save(png,format='PNG');png.seek(0)
   out=io.BytesIO();c=Canvas(out);c.drawString(30,800,'Header only');c.drawImage(ImageReader(png),30,300,width=300,height=300);c.save()
-  parsed=parse_structured(out.getvalue(),'.pdf');self.assertIn('mixed_pdf_image_unchecked',parsed['quality_flags']);self.assertEqual(parsed['pages'][0]['status'],'partial')
+  # Solid/non-text embedded images are inspected without false "uncovered" warnings.
+  clean=parse_structured(out.getvalue(),'.pdf');self.assertNotIn('mixed_pdf_image_unchecked',clean['quality_flags'])
+  # Oversized/unreadable embedded images still emit mixed_pdf_image_unchecked and partial status.
+  with patch('backend.ingestion.structured.MAX_IMAGE_PIXELS',100):
+   parsed=parse_structured(out.getvalue(),'.pdf');self.assertIn('mixed_pdf_image_unchecked',parsed['quality_flags']);self.assertEqual(parsed['pages'][0]['status'],'partial')
  def test_blurred_image_requires_review(self):
   from PIL import ImageFilter
   with Image.open('fixtures/demo/s3/frozen-photo.png') as image:
