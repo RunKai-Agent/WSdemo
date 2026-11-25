@@ -70,3 +70,12 @@ class P2ApiTests(unittest.TestCase):
   self.assertEqual(self.client.get('/api/files/'+fid+'/parse').json()['blocks'][0]['text'],'旧材料原文')
   self.assertEqual(self.client.post('/api/files/'+fid+'/parse').status_code,409)
   self.assertEqual((self.root/'data'/fid).read_bytes(),raw)
+ def test_delete_upload_failure_record(self):
+  cid=self.client.post('/api/cases',json={'name':'失败清理'}).json()['id']
+  r=self.client.post(f'/api/cases/{cid}/files',files={'files':('broken.docx',b'not-a-zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document')})
+  self.assertEqual(r.status_code,200);self.assertIn('error',r.json()[0])
+  failures=self.client.get(f'/api/cases/{cid}').json()['file_failures']
+  self.assertEqual(len(failures),1)
+  d=self.client.delete(f"/api/cases/{cid}/failures/{failures[0]['id']}")
+  self.assertEqual(d.status_code,200,d.text)
+  self.assertEqual(self.client.get(f'/api/cases/{cid}').json()['file_failures'],[])

@@ -48,7 +48,7 @@ def extract_file_metadata(raw:bytes|Path,extension:str):
       if str(value).strip():authors.append({'value':str(value)[:2000],'location':'PDF XMP dc:creator'})
     except Exception:result['warnings'].append('PDF XMP 作者无法读取');result['author_read_error']=True
     result['author_sources']=authors
-  elif extension=='.doc':
+  elif (extension=='.doc' and not raw.startswith(b'PK')) or (extension=='.docx' and raw.startswith(bytes.fromhex('D0CF11E0A1B11AE1'))):
    import olefile
    with olefile.OleFileIO(io.BytesIO(raw)) as doc:
     if not doc.exists('WordDocument'):raise ValueError('不是有效的旧版 Word 原件')
@@ -80,7 +80,7 @@ def extract_file_metadata(raw:bytes|Path,extension:str):
       if isinstance(value,str):
        value=value.split('\x00',1)[0]
       if value and str(value).strip():result['fields'][label]={'value':str(value).strip()[:2000],'location':f'DOC SummaryInformation PIDSI_{"AUTHOR" if pid==4 else "LASTAUTHOR" if pid==8 else "APPNAME"}'}
-  elif extension=='.docx':
+  elif extension in ('.docx','.doc'):
    from .docx_parser import safe_zip,xml_read
    with safe_zip(raw) as archive:
     if 'docProps/core.xml' in archive.namelist():

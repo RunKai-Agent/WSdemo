@@ -255,13 +255,21 @@ def parse_table(raw:bytes,ext:str) -> dict[str,Any]:
     return {'pages':pages,'blocks':[],'cells':cells,'quality_flags':[]}
 
 def parse_structured(raw:bytes,ext:str,progress=None)->dict[str,Any]:
+    ole_magic=bytes.fromhex('D0CF11E0A1B11AE1')
     if ext=='.pdf':return parse_pdf(raw,progress)
     if ext=='.docx':
         from .docx_parser import parse_docx
+        if raw.startswith(ole_magic):
+            if b'E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e' in raw or b'EncryptedPackage' in raw:
+                raise ValueError('Word 文件已加密，请先取消密码保护再导入')
+            from .legacy_doc import convert_legacy_doc
+            result=parse_docx(convert_legacy_doc(raw),progress);result['quality_flags'].append('legacy_doc_converted');return result
         return parse_docx(raw,progress)
     if ext=='.doc':
-        from .legacy_doc import convert_legacy_doc
         from .docx_parser import parse_docx
+        if raw.startswith(b'PK'):
+            return parse_docx(raw,progress)
+        from .legacy_doc import convert_legacy_doc
         result=parse_docx(convert_legacy_doc(raw),progress);result['quality_flags'].append('legacy_doc_converted');return result
     if ext in ('.jpg','.jpeg','.png'):return parse_image(raw,ext,progress)
     if ext in ('.xlsx','.csv'):return parse_table(raw,ext)

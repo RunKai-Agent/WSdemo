@@ -160,3 +160,18 @@ class ImageLimitRemovalTests(unittest.TestCase):
   self.assertIn('未能自动识别材料类型，请手动选择',unrec['reasons'])
   conflict=propose('混合.pdf',{'blocks':[{'text':'某项目招标文件'},{'text':'某项目投标文件'}],'cells':[],'quality_flags':[]})
   self.assertTrue(any(r.startswith('同时匹配到多种材料类型') for r in conflict['reasons']),conflict['reasons'])
+ def test_renamed_docx_and_encrypted_docx_handling(self):
+  raw_docx=docx(para('合成项目投标文件')+para('投标人名称：合成工程建设有限公司'))
+  # Real DOCX renamed to .doc parses cleanly without invoking legacy conversion.
+  parsed=parse_structured(raw_docx,'.doc')
+  self.assertIn('合成工程建设有限公司',parsed['pages'][0]['text'])
+  self.assertEqual(extract_file_metadata(raw_docx,'.doc')['fields']['author']['value'],'合成作者')
+  # Encrypted OOXML (OLE2 + EncryptedPackage) reports a clear encryption message.
+  ole_encrypted=bytes.fromhex('D0CF11E0A1B11AE1')+b'\x00'*32+b'EncryptedPackage'
+  with self.assertRaisesRegex(ValueError,'已加密'):
+   parse_structured(ole_encrypted,'.docx')
+  # Legacy OLE2 .doc renamed to .docx routes through legacy_doc conversion.
+  with patch('backend.ingestion.legacy_doc.convert_legacy_doc',return_value=raw_docx) as conv:
+   parsed_ole=parse_structured(bytes.fromhex('D0CF11E0A1B11AE1')+b'\x00'*64,'.docx')
+  conv.assert_called_once()
+  self.assertIn('合成工程建设有限公司',parsed_ole['pages'][0]['text'])

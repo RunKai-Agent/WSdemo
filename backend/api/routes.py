@@ -160,6 +160,16 @@ def cancel_parse_job(case_id:str,job_id:str):
  try:return cancel(case_id,job_id)
  except LookupError:raise HTTPException(404,'解析任务不存在')
 
+@router.delete('/api/cases/{case_id}/failures/{failure_id}')
+def delete_upload_failure(case_id:str,failure_id:str):
+ from backend.demo.service import guard as guard_demo
+ guard_demo(case_id)
+ with db() as c:
+  row=c.execute('SELECT id FROM upload_failures WHERE id=? AND case_id=?',(failure_id,case_id)).fetchone()
+  if not row:raise HTTPException(404,'失败记录不存在')
+  c.execute('DELETE FROM upload_failures WHERE id=? AND case_id=?',(failure_id,case_id))
+ return {'ok':True,'id':failure_id}
+
 @router.post('/api/files/{fid}/parse')
 async def reparse_file(fid:str):
  if not re.fullmatch(r'[0-9a-f]{12}',fid):raise HTTPException(404,'文件不存在')
