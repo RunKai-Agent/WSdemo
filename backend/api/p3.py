@@ -82,7 +82,7 @@ def screen_records(case_id:str,offset:int=0,tool:str='',snapshot_key:str=''):
 
 @router.get('/api/cases/{case_id}/screen/latest')
 def latest_screen(case_id:str):
- return read_screen(case_id)
+ return read_screen(case_id,reuse_presentation=True)
 
 def read_screen(case_id:str,*,reuse_presentation=False):
  with db() as c:

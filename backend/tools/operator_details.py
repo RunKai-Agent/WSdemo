@@ -87,6 +87,7 @@ def details(snapshot,lookup=None,reviews=None):
  lookup=lookup or (lambda eid:None)
  rows=[];people=[];reviews=reviews or {}
  assessment=snapshot.get('assessment',{});context=cover_context(snapshot,lookup);templates=None
+ obs_by_id={o['id']:o for o in assessment.get('observations',[]) if o.get('id')}
  def template_docs():
   nonlocal templates
   if templates is None:
@@ -108,7 +109,7 @@ def details(snapshot,lookup=None,reviews=None):
    records=[({**row,'source':eid} if (row:=lookup(eid)) else None) for eid in matched_sources]
    general=g['tool']=='compare_documents' and bool(records) and all(r and common_header(r.get('excerpt',''),context) for r in records)
    oid=digest([snapshot.get('case_id'),g['tool'],g.get('inputs'),item])
-   obs=next((o for o in assessment.get('observations',[]) if o.get('id')==oid),{})
+   obs=obs_by_id.get(oid,{})
    explained=obs.get('investigation_status')=='explained'
    review=reviews.get(item.get('content_group_id') if g['tool']=='compare_documents' else review_key(g['tool'],item),{})
    if obs.get('issue_id'):review=reviews.get('issue:'+obs['issue_id'],review)
@@ -120,7 +121,9 @@ def details(snapshot,lookup=None,reviews=None):
   if g['tool'] not in ('screen_bid_handlers','screen_management_members'):continue
   for x in g.get('exclusions',[]):
    if x.get('relation')=='identifier_conflict':continue
-   sources=x.get('sources',[]);source=lookup(sources[0]) if sources else None
+   sources=x.get('sources',[])
+   try:source=lookup(sources[0],need_known=True) if sources else None
+   except TypeError:source=lookup(sources[0]) if sources else None
    person=x.get('person') or {}
    if not person and source:
     m=re.search(r'(委托代理人|授权代理人|被授权人|办理人|项目经理|项目负责人)\s*[:：]\s*([\u4e00-\u9fff·]{2,8})',source.get('excerpt',''))
@@ -139,34 +142,78 @@ def details(snapshot,lookup=None,reviews=None):
    people.append({'id':digest([g['tool'],person,sources,missing]),'summary':summary,'person':person,'source_id':sources[0] if sources else '', 'file_id':(source or {}).get('file_id',''),'missing_fields':missing,'resolved_input':not bool(missing),'record_id':x.get('record_id'),'known_fields':known,'field_sources':field_sources,'action':'personnel' if missing else 'retry','file_ids':[],'files':[]})
  return rows,people
 
-def source_lookup(case_id):
- import json
+def source_lookup(case_id,preload_ids=None):
+ import json,hashlib
+ import backend.agent.graph as _graph
  from backend.agent.graph import verify_id
  from .source_verification import connection
  cache={};file_cache={};hashes={}
- def read(eid):
+ if preload_ids:
+  ids_list=list(dict.fromkeys(e for e in preload_ids if isinstance(e,str) and e and not e.startswith(('metadata:','material:','calculation:','screen:','annotation:'))))
+  rows_by_id={};fids=set();file_shas={}
+  with connection() as c:
+   for start in range(0,len(ids_list),500):
+    batch=ids_list[start:start+500]
+    ph=','.join('?' for _ in batch)
+    for r in c.execute(f'SELECT e.id,e.excerpt,e.file_id,e.source_location,e.content_hash,f.sha,m.bidder_id FROM evidence_records e JOIN files f ON f.id=e.file_id JOIN document_metadata m ON m.file_id=e.file_id WHERE e.case_id=? AND e.id IN ({ph})',(case_id,*batch)):
+     rows_by_id[r['id']]=dict(r);fids.add(r['file_id']);file_shas[r['file_id']]=r['sha']
+   parses={}
+   if fids:
+    fid_list=list(fids);ph=','.join('?' for _ in fid_list)
+    for p in c.execute(f'SELECT file_id,blocks_json,cells_json FROM document_parses WHERE file_id IN ({ph})',fid_list):
+     parses[p['file_id']]=(
+      {(b.get('text'),b.get('page'),b.get('line')) for b in json.loads(p['blocks_json'] or '[]')},
+      {(str(cell.get('raw','')),cell.get('sheet'),cell.get('address')) for cell in json.loads(p['cells_json'] or '[]')},
+     )
+  file_ok={}
+  data_root=_graph.DATA_DIR.resolve()
+  for fid,sha in file_shas.items():
+   if not re.fullmatch(r'[a-f0-9]{12}',fid):file_ok[fid]=False;continue
+   src=_graph.DATA_DIR/fid
+   if not src.is_file() or src.is_symlink() or not src.resolve().is_relative_to(data_root):file_ok[fid]=False;continue
+   try:
+    h=_graph.cached_file_hash(src);hashes[fid]=h;file_ok[fid]=(h==sha)
+   except OSError:
+    file_ok[fid]=False
+  for eid,r in rows_by_id.items():
+   fid=r['file_id']
+   if not file_ok.get(fid):cache[eid]=None;continue
+   loc=json.loads(r['source_location'])
+   payload=json.dumps([fid,loc,r['excerpt']],ensure_ascii=False,sort_keys=True,separators=(',',':'))
+   digest=hashlib.sha256(payload.encode()).hexdigest()
+   blocks,cells=parses.get(fid,(set(),set()))
+   if digest==r['content_hash'] and digest[:24]==eid and ((r['excerpt'],loc.get('page'),loc.get('line')) in blocks or (r['excerpt'],loc.get('sheet'),loc.get('address')) in cells):
+    cache[eid]={'excerpt':r['excerpt'],'file_id':fid,'source_location':r['source_location'],'bidder_id':r['bidder_id'],'quality_flags':loc.get('quality_flags',[])}
+   else:
+    cache[eid]=None
+  for eid in ids_list:
+   cache.setdefault(eid,None)
+ def _known_for_file(fid):
+  if fid not in file_cache:
+   with connection() as c:blocks=[dict(x) for x in c.execute('SELECT id,excerpt FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,fid))]
+   from .s8_identity import ROLE_PATTERN,ROLE_LABELS,HANDLER_ROLES
+   names={m[2] for b in blocks for m in ROLE_PATTERN.finditer(b['excerpt']) if ROLE_LABELS[m[1]] in HANDLER_ROLES}
+   found={};refs={}
+   if len(names)==1:
+    for field,labels in [('principal','委托单位|委托主体|委托人名称|授权委托人'),('authorization_scope','授权事项|授权范围')]:
+     matches=[]
+     for b in blocks:
+      m=re.fullmatch(r'(?:'+labels+r')\s*[:：]\s*([^\n；;]{1,200})',b['excerpt'].strip())
+      if m and verify_id(case_id,b['id'],hashes):matches.append((m[1].strip(),b['id']))
+     if len({v for v,_ in matches})==1:found[field]=matches[0][0];refs[field]=matches[0][1]
+   file_cache[fid]={'known_fields':found,'field_sources':refs}
+  return file_cache[fid]
+ def read(eid,*,need_known=False):
   if eid not in cache:
    with connection() as c:
     r=c.execute('SELECT e.excerpt,e.file_id,e.source_location,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,case_id)).fetchone()
    cache[eid]=dict(r) if r and verify_id(case_id,eid,hashes) else None
    if cache[eid]:
     cache[eid]['quality_flags']=json.loads(r['source_location']).get('quality_flags',[])
-    fid=r['file_id']
-    if fid not in file_cache:
-     with connection() as c:blocks=[dict(x) for x in c.execute('SELECT id,excerpt FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,fid))]
-     from .s8_identity import ROLE_PATTERN,ROLE_LABELS,HANDLER_ROLES
-     names={m[2] for b in blocks for m in ROLE_PATTERN.finditer(b['excerpt']) if ROLE_LABELS[m[1]] in HANDLER_ROLES}
-     found={};refs={}
-     if len(names)==1:
-      for field,labels in [('principal','委托单位|委托主体|委托人名称|授权委托人'),('authorization_scope','授权事项|授权范围')]:
-       matches=[]
-       for b in blocks:
-        m=re.fullmatch(r'(?:'+labels+r')\s*[:：]\s*([^\n；;]{1,200})',b['excerpt'].strip())
-        if m and verify_id(case_id,b['id'],hashes):matches.append((m[1].strip(),b['id']))
-       if len({v for v,_ in matches})==1:found[field]=matches[0][0];refs[field]=matches[0][1]
-     file_cache[fid]={'known_fields':found,'field_sources':refs}
-    cache[eid].update(file_cache[fid])
-  return cache[eid]
+  entry=cache[eid]
+  if entry and need_known and 'known_fields' not in entry:
+   entry.update(_known_for_file(entry['file_id']))
+  return entry
  return read
 
 def present(snapshot):
@@ -180,4 +227,13 @@ def present(snapshot):
    item=json.loads(row['detail_json'])
    key=item['content_group_id'] if row['kind']=='compare_documents' and item.get('content_group_id') else 'issue:'+item['id'] if row['kind'].startswith('business:') and item.get('id') else review_key(row['kind'],item)
    reviews[key]={'decision':row['decision'],'note':row['note'],'created_at':row['created_at']}
- with session():return summarize(snapshot,source_lookup(snapshot['case_id']),reviews)
+ preload=set()
+ for g in snapshot.get('results',[]):
+  for item in g.get('findings_candidates',[]):
+   preload.update(references(item))
+   for side in ('left_sources','right_sources'):
+    for v in item.get(side,[]):
+     if v.get('source'):preload.add(v['source'])
+  for x in g.get('exclusions',[]):
+   preload.update(x.get('sources') or [])
+ with session():return summarize(snapshot,source_lookup(snapshot['case_id'],preload_ids=preload),reviews)

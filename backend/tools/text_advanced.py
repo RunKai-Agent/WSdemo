@@ -97,13 +97,16 @@ def detect_paraphrase_and_rare_terms(bids: list[dict], templates: list[dict] = (
             if not nt or nt in template_norms:
                 continue
             if len(nt) >= 30:
-                p_list.append({
-                    'text': text,
-                    'norm': nt,
-                    'grams': set(_char_ngrams(nt, 3)),
-                    'simhash': simhash64(nt),
-                    'source': blk.get('source', ''),
-                })
+                non_tpl = set(_char_ngrams(nt, 3)) - template_grams
+                if len(non_tpl) >= 15:
+                    p_list.append({
+                        'text': text,
+                        'norm': nt,
+                        'grams': non_tpl,
+                        'sig_grams': sorted(non_tpl)[:16],
+                        'simhash': simhash64(nt),
+                        'source': blk.get('source', ''),
+                    })
             for tok in _extract_rare_tokens(text):
                 if tok not in template_tokens and tok not in t_map:
                     t_map[tok] = blk.get('source', '')
@@ -123,22 +126,28 @@ def detect_paraphrase_and_rare_terms(bids: list[dict], templates: list[dict] = (
         if not a.get('lot_id') or a.get('lot_id') != b.get('lot_id'):
             continue
 
-        # 1) SimHash paraphrase matching (catches word swaps / minor edits where exact match misses).
+        # 1) Inverted-index + SimHash paraphrase matching (sub-linear instead of O(N^2)).
         pa, pb = passages_by_doc.get(a['id'], []), passages_by_doc.get(b['id'], [])
+        pb_buckets: dict[str, list[int]] = {}
+        for idx_b, xb in enumerate(pb):
+            for g in xb['sig_grams']:
+                pb_buckets.setdefault(g, []).append(idx_b)
         paraphrase_hits = []
         for xa in pa:
-            for xb in pb:
+            cand_indices = set()
+            for g in xa['sig_grams']:
+                bucket = pb_buckets.get(g)
+                if bucket and len(bucket) <= 64:
+                    cand_indices.update(bucket)
+            for idx_b in cand_indices:
+                xb = pb[idx_b]
                 if xa['norm'] == xb['norm']:
                     continue  # exact match is already handled by compare_documents
                 dist = hamming64(xa['simhash'], xb['simhash'])
                 if dist > 16:
                     continue
-                # Subtract template 3-grams so wrapping a tender template paragraph with
-                # bidder-specific prefixes/suffixes is never flagged as a paraphrase match.
-                ga = xa['grams'] - template_grams
-                gb = xb['grams'] - template_grams
-                if len(ga) < 15 or len(gb) < 15:
-                    continue
+                ga = xa['grams']
+                gb = xb['grams']
                 inter = len(ga & gb)
                 union = len(ga | gb)
                 jacc = inter / union if union else 0.0
