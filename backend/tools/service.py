@@ -69,6 +69,9 @@ def _load_case(case_id, file_ids=None):
     d['parse_limit_exceeded']=False
     for b in block_values:
      loc={'page':b.get('page'),'bbox':b.get('bbox'),'line':b.get('line'),'method':b.get('method'),'quality_flags':b.get('quality_flags',[])}
+     if b.get('role') in ('header','footer'):
+      loc['role']=b['role']
+      if b.get('exclude_from_comparison'):loc['exclude_from_comparison']=True
      eid=_evidence(c,case_id,r['id'],loc,b.get('text',''))
      d['blocks'].append({'text':b.get('text',''),'source':eid,'location':loc,'file_id':r['id'],'layout':{key:b[key] for key in ('flow_section','sheet','row','column','table_id','table_row','table_column','role','exclude_from_comparison') if key in b}})
     for cell in cell_values:
@@ -103,20 +106,78 @@ def quote_rows(doc):
  sheets={}
  for cell in doc['cells']:sheets.setdefault(cell['sheet'],{}).setdefault(cell['row'],{})[cell['column']]=cell
  result=[];warnings=[]
- names={'清单编码':'code','名称':'name','项目名称':'name','清单名称':'name','规格':'spec','单位':'unit','报价':'legacy_amount','单价':'unit_price','合价':'line_total','报价口径':'price_basis','数量':'quantity','币种':'currency','税口径':'tax_basis','类别':'category'}
+ names={
+  '清单编码':'code','项目编码':'code','编码':'code','序号':'code','编号':'code',
+  '名称':'name','项目名称':'name','清单名称':'name','设备名称':'name','材料名称':'name','品名':'name','报价内容':'name','材料、设施所属房间名称':'name','货物名称':'name','服务名称':'name',
+  '规格':'spec','规格型号':'spec','型号':'spec','技术参数':'spec',
+  '单位':'unit','计量单位':'unit',
+  '报价':'legacy_amount',
+  '单价':'unit_price','综合单价':'unit_price','含税单价':'unit_price','不含税单价':'unit_price',
+  '合价':'line_total','含税总价':'line_total','总价':'line_total','金额':'line_total','小计':'line_total',
+  '报价口径':'price_basis','数量':'quantity','币种':'currency','税口径':'tax_basis','税率':'tax_basis','类别':'category'
+ }
+ def _norm_header(raw_label):
+  s=re.sub(r'\s+','',str(raw_label or ''))
+  s=re.sub(r'[（(](?:元|万元|%|人民币)[）)]$','',s)
+  return s
  for sheet,rows in sheets.items():
-  headers={};bad=False
-  for col,cell in rows.get(1,{}).items():
-   key=names.get(cell['raw'].strip())
-   if key in headers:bad=True
-   if key:headers[key]=col
+  header_row_num=None;headers={};bad=False
+  for candidate_row in sorted(rows)[:10]:
+   cand={};cand_bad=False
+   for col,cell in rows.get(candidate_row,{}).items():
+    key=names.get(_norm_header(cell['raw']))
+    if key in cand:cand_bad=True
+    if key:cand[key]=col
+   cand_prices=[key for key in ('unit_price','line_total','legacy_amount') if key in cand]
+   if cand_prices and not cand_bad and len(cand)>=2:
+    header_row_num=candidate_row;headers=cand;bad=False;break
+   if candidate_row==1:
+    headers=cand;bad=cand_bad
   required={'code','spec','unit','currency','tax_basis'}
   prices=[key for key in ('unit_price','line_total','legacy_amount') if key in headers]
-  if bad or len(prices)!=1:warnings.append(f'{sheet}: 标题缺失、重复或报价列不明确，未比较');continue
-  price=prices[0]
+  if bad or not prices or header_row_num is None or ('legacy_amount' in prices and len(prices)>1):
+   warnings.append(f'{sheet}: 标题缺失、重复或报价列不明确，未比较');continue
+  price='unit_price' if ('unit_price' in prices and 'line_total' in prices) else prices[0]
+  # Infer currency / tax_basis ONLY from this price column's own header (including any contiguous N-level
+  # sub-header cells in this column) or explicit table-wide title/footer notes — never bleeding from sibling columns.
+  raw_price_hdr=str(rows.get(header_row_num,{}).get(headers[price],{}).get('raw',''))
+  code_col=headers.get('code')
+  code_hdr=str(rows.get(header_row_num,{}).get(code_col,{}).get('raw','') or '').strip() if code_col is not None else ''
+  sub_header_rows=set()
+  for rnum in sorted(r for r in rows if header_row_num<r<=header_row_num+4):
+   rdict=rows[rnum]
+   has_num_or_formula=any(re.fullmatch(r'-?\d+(?:\.\d+)?',str(rdict.get(headers[p],{}).get('value') or '').strip()) or str(rdict.get(headers[p],{}).get('raw') or '').strip().startswith('=') for p in prices)
+   code_val=str(rdict.get(code_col,{}).get('raw') or '').strip() if code_col is not None else ''
+   if not has_num_or_formula and (not code_val or code_val==code_hdr) and any(str(c.get('raw') or '').strip() for c in rdict.values()):
+    sub_header_rows.add(rnum)
+    own_sub=str(rdict.get(headers[price],{}).get('raw') or '').strip()
+    if own_sub:raw_price_hdr=raw_price_hdr+' '+own_sub
+   else:
+    break
+  sibling_price_cols={headers[p] for p in prices if p!=price}
+  note_texts=[]
+  for rnum,rdict in rows.items():
+   if rnum==header_row_num or rnum in sub_header_rows:continue
+   if rnum<header_row_num:
+    note_texts.extend(str(c.get('raw','')) for c in rdict.values())
+   elif not str(rdict.get(headers[price],{}).get('value') or '').strip():
+    row_line=' '.join(str(c.get('raw','')) for col,c in rdict.items() if col not in sibling_price_cols)
+    if re.search(r'注[:：]|说明[:：]|备注[:：]|此价格|本表|报价.*(?:含税|不含税|增值税)|含增值税|均(?:为)?(?:含税|不含税)',row_line):
+     note_texts.append(row_line)
+  sheet_notes=' '.join(note_texts)
+  inferred_currency=('CNY(万元)' if re.search(r'[（(]万元[）)]',raw_price_hdr) else 'CNY' if re.search(r'[（(]元[）)]|人民币|RMB|CNY',raw_price_hdr,re.I) else '')
+  inferred_tax=('不含税' if '不含税' in raw_price_hdr else '含税' if '含税' in raw_price_hdr else '不含税' if '不含税' in sheet_notes else '含税' if re.search(r'含税|含增值税',sheet_notes) else '')
   for num,row in sorted(rows.items()):
-   if num==1:continue
+   if num<=header_row_num or num in sub_header_rows:continue
    value={key:row.get(col,{}).get('value') if row.get(col,{}).get('value') is not None else '' for key,col in headers.items()}
+   # Fallback spec to name when industry table uses 序号 + 名称 + 单位 + 数量 + 单价 + 合价 without a separate 规格 column.
+   if 'spec' not in headers and value.get('name'):
+    value['spec']=value['name']
+   if not str(value.get('currency') or '').strip() and inferred_currency:
+    value['currency']=inferred_currency
+   if not str(value.get('tax_basis') or '').strip() and inferred_tax:
+    value['tax_basis']=inferred_tax
+   value['raw']=str(row.get(headers[price],{}).get('raw') or '')
    value['amount']=value.pop(price)
    basis={'unit_price':'unit_price','line_total':'line_total'}.get(price)
    declared=str(value.get('price_basis') or '').strip()
@@ -129,7 +190,9 @@ def quote_rows(doc):
    value.update(file=file,row_id=f'{sheet}:{num}',location={'sheet':sheet,'row':num},field_sources={key:row.get(col,{}).get('source','') for key,col in headers.items()},missing_fields=[key for key in required if key not in headers])
    value['field_sources']['amount']=value['field_sources'].pop(price,'')
    flags=row.get(headers[price],{}).get('quality_flags',[])
-   value['formula_unverified']='formula_requires_verification' in flags
+   amt_str=str(value.get('amount') if value.get('amount') is not None else '').strip()
+   has_cached_number=bool(amt_str and not amt_str.startswith('=') and re.fullmatch(r'-?\d+(?:\.\d+)?',amt_str))
+   value['formula_unverified']=('formula_requires_verification' in flags) and not has_cached_number
    value['ocr_unverified']=bool(set(flags)&{'verify_ocr','ocr_requires_review'})
    result.append(value)
  return result,warnings
@@ -215,10 +278,10 @@ def assemble_screen(case_id, text_results=None):
 def _assemble_screen(case_id, text_results=None):
  revision,docs=load_case(case_id);results=[];warnings=[]
  for doc in docs:
-  if 'mixed_pdf_image_unchecked' in doc['quality_flags']:warnings.append(doc['name']+': 混合PDF的图片部分未识别，覆盖不完整')
-  if 'image_quality_unverified' in doc['quality_flags']:warnings.append(doc['name']+': 照片OCR和画面质量待人工核验')
-  if any(x in doc['quality_flags'] for x in ('docx_images_unchecked','docx_images_limit','docx_headers_footers_unchecked','docx_tracked_changes_unchecked','docx_other_parts_unchecked','docx_external_links_unchecked')):warnings.append(doc['name']+': Word 图片、页眉页脚或修订内容存在未覆盖部分，请人工核验')
-  if doc.get('kind')=='.docx' and 'ocr_requires_review' in doc['quality_flags']:warnings.append(doc['name']+': Word 内嵌图片 OCR 文字及来源需人工核验')
+  if 'mixed_pdf_image_unchecked' in doc['quality_flags']:warnings.append(doc['name']+': 混合PDF中部分图片无法识别，覆盖不完整')
+  if 'image_quality_unverified' in doc['quality_flags']:warnings.append(doc['name']+': 图片清晰度或识别质量待人工核验')
+  if 'docx_images_unchecked' in doc['quality_flags']:warnings.append(doc['name']+': Word 中部分图片无法识别，请人工核验')
+  if 'docx_tracked_changes_unchecked' in doc['quality_flags']:warnings.append(doc['name']+': Word 存在未接受的修订内容，请人工核验')
  too_large=[d['name'] for d in docs if d.get('parse_limit_exceeded')]
  if too_large:warnings.append('解析块或单元格超出分析上限，未分析：'+', '.join(too_large))
  unassigned=[d['name'] for d in docs if d['role']=='unconfirmed']
@@ -235,15 +298,31 @@ def _assemble_screen(case_id, text_results=None):
     results.append(ToolResult(status='needs_input',tool='compare_documents',inputs={'a':a['id'],'b':b['id']},material_revision=revision,warnings=['材料标段未确认或不一致，未进行跨材料比较']).model_dump());continue
    r=cached_result('compare_documents',[a['blocks'],b['blocks'],templates],revision);r.inputs={'a':a['id'],'b':b['id']};results.append(r.model_dump())
  quotes=[d for d in docs if d['role']=='quote' and d['bidder_id']]
- if len(quotes)>6:
-  results.append(ToolResult(status='partial',tool='analyze_quote_pattern',material_revision=revision,warnings=['报价材料超过6份的演示上限，未执行报价比较']).model_dump())
-  quotes=[]
  if len(quotes)<2:results.append(ToolResult(status='needs_input',tool='analyze_quote_pattern',material_revision=revision,warnings=['至少需要两份绑定投标人的报价材料']).model_dump())
  for a,b in combinations(quotes,2):
   if a['bidder_id']==b['bidder_id']:continue
   if not a['lot_id'] or not b['lot_id'] or a['lot_id']!=b['lot_id']:
    results.append(ToolResult(status='needs_input',tool='analyze_quote_pattern',inputs={'a':a['id'],'b':b['id']},warnings=['报价材料标段未确认或不一致，未进行报价比较']).model_dump());continue
   ra,wa=quote_rows(a);rb,wb=quote_rows(b);counter=quote_counterevidence(case_id);ra=apply_quote_counterevidence(ra,counter);rb=apply_quote_counterevidence(rb,counter);r=cached_result('analyze_quote_pattern',[ra,rb],revision,context={'a':party(a),'b':party(b)});r.inputs={'a':a['id'],'b':b['id']};r.warnings.extend(wa+wb);results.append(r.model_dump())
+ if len(quotes)>=3:
+  from .pricing import analyze_multi_party_quotes
+  from decimal import Decimal
+  tpl_text='\n'.join(str(b.get('text','')) for b in templates)
+  cp_match=re.search(r'(?:最高(?:投标)?限价|预算金额|控制价)[：:\s]*(?:人民币)?\s*([\d,]+(?:\.\d+)?)\s*(万元|元)?',tpl_text)
+  control_price=None
+  if cp_match:
+   try:
+    cp_val=Decimal(cp_match.group(1).replace(',',''))
+    if cp_match.group(2)=='万元':cp_val*=Decimal('10000')
+    if cp_val>0:control_price=cp_val
+   except Exception:control_price=None
+  mp_groups=[{'bidder_id':q['bidder_id'],'lot_id':q['lot_id'],'rows':quote_rows(q)[0]} for q in quotes]
+  mp_res=analyze_multi_party_quotes(mp_groups,revision,control_price=control_price)
+  if mp_res.findings_candidates:results.append(mp_res.model_dump())
+ if len(bids)>=2:
+  from .text_advanced import detect_paraphrase_and_rare_terms
+  adv_text=detect_paraphrase_and_rare_terms(bids,templates,revision)
+  if adv_text.findings_candidates:results.append(adv_text.model_dump())
  if any(d.get('kind') in ('.pdf','.xlsx','.docx','.doc') for d in bids):results.append(compare_file_metadata(case_id,bids,revision,[d for d in docs if d['role']=='tender_template']).model_dump())
  if bids:
   names=confirmed_company_names(case_id,docs)
@@ -252,6 +331,10 @@ def _assemble_screen(case_id, text_results=None):
  if bids:
   r=cached_result('extract_and_link_entities',[bids],revision);r.evidence_ids=sorted({e for v in r.findings_candidates for e in v['sources']});results.append(r.model_dump())
  else:results.append(ToolResult(status='needs_input',tool='extract_and_link_entities',material_revision=revision,warnings=['没有绑定投标人的材料']).model_dump())
+ if len(bids)>=2 or len(quotes)>=2:
+  from .entity_graph import build_entity_graph
+  eg=build_entity_graph(docs,results,revision)
+  if eg.findings_candidates:results.append(eg.model_dump())
  histories=[d for d in docs if d['role']=='history']
  if not histories:results.append(cached_result('screen_history',[''],revision).model_dump())
  for d in histories:

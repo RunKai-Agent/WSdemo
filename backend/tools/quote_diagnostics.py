@@ -3,6 +3,10 @@ from collections import Counter
 from decimal import Decimal, InvalidOperation
 
 FIELDS=('code','name','spec','unit','amount','quantity','currency','tax_basis','price_basis')
+CURRENCY_ALIASES={'人民币':'CNY','RMB':'CNY','CNY':'CNY','￥':'CNY','¥':'CNY','元':'CNY'}
+def _norm_field(field,val):
+ s=str(val or '').strip()
+ return CURRENCY_ALIASES.get(s.upper(),CURRENCY_ALIASES.get(s,s)) if field=='currency' else s
 
 def party(doc):
  return {k:doc.get(v) for k,v in [('file_id','id'),('file_name','name'),('bidder','bidder_id'),('lot_id','lot_id'),('quote_basis','quote_basis'),('quote_basis_revision','quote_basis_revision')]}
@@ -68,7 +72,7 @@ def diagnose(rows_a,rows_b,cfg,parties=None):
    invalid=[s for s,r in pair if valid and r.get(field) and r[field] not in valid]
    if missing:reason(e,field+'_missing',title+('未明确' if field=='price_basis' else '缺失'),missing)
    if invalid:reason(e,field+'_invalid',title+'无效',invalid)
-   if not structural and not missing and not invalid and str(x[field]).strip()!=str(y[field]).strip():reason(e,field+'_mismatch',title+'不一致',['a','b'])
+   if not structural and not missing and not invalid and _norm_field(field,x[field])!=_norm_field(field,y[field]):reason(e,field+'_mismatch',title+'不一致',['a','b'])
   e['missing_basis_sides']=list(dict.fromkeys(s for s,r in pair if not r.get('price_basis')))
   conflict=[s for s,r in pair if r.get('basis_header_conflict')]
   if conflict:reason(e,'price_basis_header_conflict','报价口径与金额列标题不一致',conflict)

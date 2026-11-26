@@ -28,19 +28,24 @@ def propose(name,parsed):
  blocks=parsed.get('blocks',[]);cells=parsed.get('cells',[])
  lines=[str(x.get('text','')).strip() for x in blocks if x.get('text','').strip()]
  lines += [str(x.get('raw','')).strip() for x in cells if str(x.get('raw','')).strip()]
- lines=lines[:10000]; headings=lines[:30]; roles=set(); notes=[];review=[]
+ lines=lines[:10000]; headings=[ln for ln in lines[:80] if not re.search(r'(?:\.{4,}|…{2,}|·{4,})\s*\d{1,4}\s*$',ln)]; roles=set(); notes=[];review=[]
  bid_attachment=bid_support_attachment=public_attachment=False
+ in_toc=False
  for line in headings:
   clean=re.sub(r'\s+','',line)
+  if clean=='目录':in_toc=True;continue
+  if in_toc and re.match(r'^(?:第[一二三四五六七八九十0-9]+章|[一二三四五六七八九十]+、|[（(][一二三四五六七八九十0-9]+[）)])',clean):continue
+  if in_toc and len(clean)>=15:in_toc=False
+  section_prefixed=bool(re.match(r'^(?:第[一二三四五六七八九十0-9]+章|[一二三四五六七八九十]+、|[（(][一二三四五六七八九十0-9]+[）)])',clean))
   bid_attachment|=bool(BID_ATTACHMENT.fullmatch(clean))
   bid_support_attachment|=bool(BID_SUPPORT_ATTACHMENT.fullmatch(clean))
   public_attachment|=bool(PUBLIC_ATTACHMENT.fullmatch(clean))
-  if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:招标|谈判采购|竞争性谈判|竞争性磋商|询价采购|采购)文件(?:模板|发售稿|正式稿)?$',clean):roles.add('tender_template')
-  if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标文件|(?:谈判|磋商|询价)?响应文件|施工关键方案附件|施工组织关键方案说明)(?:[（(].*[）)])?$',clean):roles.add('bid')
-  if re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标报价书|投标报价表|报价明细|报价文件|报价表)(?:[（(].*[）)])?$',clean):roles.add('quote')
+  if not section_prefixed and re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:招标|谈判采购|竞争性谈判|竞争性磋商|磋商|询价采购|询价|比选|竞价|单一来源|框架协议|采购)(?:文件|公告|邀请书)(?:模板|发售稿|正式稿|定稿)?$',clean):roles.add('tender_template')
+  if not section_prefixed and re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标文件|(?:谈判|磋商|询价|比选)?响应文件|资格审查(?:申请)?文件|施工关键方案附件|施工组织关键方案说明)(?:[（(].*[）)])?$',clean):roles.add('bid')
+  if not section_prefixed and re.search(r'^(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:投标报价书|投标报价表|报价一览表|最终报价一览表|分项报价表|报价明细|报价文件|报价表|已标价工程量清单)(?:[（(].*[）)])?$',clean):roles.add('quote')
   # Cover subtitles and volumes are part of a title, not conflicting document roles.
-  if len(clean)<=100 and re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60}投标文件(?:[（(]?(?:商务技术卷|商务技术部分|商务卷|技术卷|商务部分|技术部分|正本|副本)[）)]?)+',clean):roles.add('bid')
-  if re.fullmatch(r'(?:现场踏勘及)?(?:统一答疑|招标答疑|招标澄清)(?:文件|汇编|说明)?',clean):roles.add('tender_template')
+  if not section_prefixed and len(clean)<=100 and re.fullmatch(r'[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60}(?:投标|响应)文件(?:[（(]?(?:商务技术卷|商务技术部分|商务卷|技术卷|资信卷|商务部分|技术部分|正本|副本)[）)]?)+',clean):roles.add('bid')
+  if re.fullmatch(r'(?:[\u4e00-\u9fffA-Za-z0-9（）()·—\-]{0,60})(?:现场踏勘及)?(?:统一答疑|答疑澄清|澄清答疑|答疑|澄清|补遗|更正|变更)(?:文件|公告|通知|汇编|说明|纪要)?',clean):roles.add('tender_template')
   if re.fullmatch(r'(?:供应)?询价(?:与材料组织)?记录|投标归档(?:与履约前)?核验往来|投标归档与履约前核验往来|资料核验往来|材料组织记录',clean):roles.add('supplement')
  headers={str(c.get('raw','')).strip() for c in cells if int(c.get('row',0))<=5}
  if {'清单编码','规格','单位'}<=headers and headers.intersection({'报价','单价','合价'}):roles.add('quote');notes.append('报价表明确表头')

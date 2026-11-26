@@ -21,11 +21,21 @@ def build(cid,check=lambda:None):
  with db() as c:files={r['id']:dict(r) for r in c.execute('SELECT id,name,sha,kind,content FROM files WHERE case_id=?',(cid,))}
  from backend.s9.jobs import snapshot
  with db() as c:scope=snapshot(c,cid)['scope']
+ from backend.ingestion.segments import segments,contextual_blocks,retrieval_text
+ from backend.ingestion.structured import IMAGE_EXTENSIONS
+ _norm=lambda s:re.sub(r'\s+','',str(s or ''))
+ template_fps=set()
+ for d in docs:
+  if d['role']=='tender_template':
+   for blk,_,_ in contextual_blocks(d):
+    for _,part in segments(blk['text'],table_row=bool(blk.get('layout',{}).get('table_id')),keep_formulas=True):
+     fp=_norm(part)
+     if len(fp)>=12:template_fps.add(fp)
  for d in docs:
   check();file=files[d['id']]
   if d['role']=='supplement' and d['bidder_id'] and not d['lot_id'] and scope['mode']=='single':d['lot_id']=scope['lot_id']
-  from backend.ingestion.segments import segments,contextual_blocks,retrieval_text
   profile=store.segment_profile()
+  seen_file_chunks=set()
   if profile=='legacy-220':
    for block in d['blocks']:
     check();text=block['text']
@@ -36,11 +46,16 @@ def build(cid,check=lambda:None):
   for block,context,refs in (contextual_blocks(d) if profile!='legacy-220' else []):
    check();text=block['text']
    for offset,part in segments(text,table_row=bool(block.get('layout',{}).get('table_id')),keep_formulas=profile==store.VERSION):
-    store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'end':offset+len(part),'location':block['location'],'layout':block.get('layout',{}),'retrieval_text':retrieval_text(part,context),'index_version':profile,'context_sources':refs,'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
+    fp=_norm(part)
+    dedup_key=(fp,block.get('layout',{}).get('table_id'))
+    if fp and dedup_key in seen_file_chunks:continue
+    if fp:seen_file_chunks.add(dedup_key)
+    is_tpl=bool(d['role']!='tender_template' and len(fp)>=12 and fp in template_fps)
+    store.source(cid,rev,file,'text',{'text':part,'parent':block['source'],'offset':offset,'end':offset+len(part),'location':block['location'],'layout':block.get('layout',{}),'retrieval_text':retrieval_text(part,context),'index_version':profile,'context_sources':refs,'is_template':is_tpl,'quality':block.get('quality_flags',block['location'].get('quality_flags',[])),'role':d['role'],'bidder':d['bidder_id'],'lot':d['lot_id']});coverage['text_chunks']+=1
   if any(b.get('method')=='ocr' or any('ocr' in flag.lower() for flag in b['location'].get('quality_flags',[])) for b in d['blocks']):coverage['warnings'].append('含OCR识别内容；共同短字差异须回看原图，不能直接当作共同错误。')
   path=Path(database.DATA_DIR)/file['id']
   if not file_valid(path,file['sha']):raise ValueError('invalid_evidence_reference')
-  if file['kind'] in ('.png','.jpg','.jpeg'):
+  if file['kind'] in IMAGE_EXTENSIONS:
    with Image.open(path) as image:_region(cid,rev,file,image,1,[0,0,1,1],['需对照原图核实区域用途']);coverage['regions']+=1
   elif file['kind']=='.pdf':
    import pypdfium2 as pdfium
@@ -106,12 +121,13 @@ def build(cid,check=lambda:None):
     if sum(e.file_size for e in images)>128*1024*1024:raise ValueError('文档图件展开大小超过限制')
     for entry in images:
      check()
+     if entry.filename.lower().endswith(('.wmf','.emf')):continue
      try:
       with Image.open(io.BytesIO(archive.read(entry))) as image:
        if image.width*image.height>25_000_000:raise ValueError('图像像素过大')
        _region(cid,rev,file,image,None,[0,0,1,1],['文档内嵌图件，页码未确定；打开原文件核对所在位置']);coverage['regions']+=1
      except (OSError,ValueError):coverage['warnings'].append('部分文档图件格式尚不能解析，未将其视为无关联')
-  elif file['kind'] not in ('.txt','.csv','.xlsx'):
+  elif file['kind'] not in ('.txt','.csv','.xlsx','.xls'):
    coverage['warnings'].append('存在尚未执行视觉检查的文件格式')
  coverage['warnings']=list(dict.fromkeys(coverage['warnings']))
  from .batch import current

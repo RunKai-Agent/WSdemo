@@ -84,6 +84,8 @@ def request_context(state,phase='evidence'):
  capacity=7500 if phase=='planning' else 9500
  used=estimate_input(json.dumps(ctx,ensure_ascii=False))
  addressable=set(state.get('evidence_ids',[]))|requested|set(calculations)
+ task_required_ids={ref for task in tasks for ref in task.get('evidence_ids',[])}
+ seen_excerpt_fps=set()
  for eid in ids:
   if used+300>=capacity:break
   if eid not in addressable or str(eid).startswith('material-task:'):continue
@@ -99,8 +101,12 @@ def request_context(state,phase='evidence'):
   if not end:continue
   limit=400 if phase=='planning' else 1000
   page=text[offset:min(end,offset+limit)]
+  # Avoid sending duplicate boilerplate/overlapping excerpts for non-primary refs.
+  fp=''.join(page.split())
+  if eid not in task_required_ids and eid not in opened and len(fp)>=20 and fp in seen_excerpt_fps:continue
   needed=estimate_input(json.dumps({eid:page},ensure_ascii=False))-512+256
   if used+needed>capacity:continue
+  if fp:seen_excerpt_fps.add(fp)
   covered=offset+len(page)
   ctx['source_excerpts'][eid]=page;ctx['source_pages'][eid]={'offset':offset,'next_offset':covered if covered<len(text) else None,'total_characters':len(text)};used+=needed
   with db() as c:r=c.execute('SELECT m.role,m.bidder_id FROM evidence_records e JOIN document_metadata m ON m.file_id=e.file_id WHERE e.id=? AND e.case_id=?',(eid,run['case_id'])).fetchone()

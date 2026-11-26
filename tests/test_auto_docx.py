@@ -175,3 +175,20 @@ class ImageLimitRemovalTests(unittest.TestCase):
    parsed_ole=parse_structured(bytes.fromhex('D0CF11E0A1B11AE1')+b'\x00'*64,'.docx')
   conv.assert_called_once()
   self.assertIn('合成工程建设有限公司',parsed_ole['pages'][0]['text'])
+ def test_ole_attachment_icon_wmf_does_not_trigger_image_warning(self):
+  out=io.BytesIO()
+  with zipfile.ZipFile(out,'w') as z:
+   z.writestr('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+   body=(
+    para('谈判采购文件')
+    +para('附图纸：')
+    +'<w:p><w:r><w:object><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:imagedata xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></v:shape></w:object></w:r></w:p>'
+   )
+   z.writestr('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+body+'</w:body></w:document>')
+   z.writestr('word/_rels/document.xml.rels','<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.wmf"/></Relationships>')
+   z.writestr('word/media/image1.wmf',b'\xd7\xcd\xc6\x9a' + b'\x00'*32)
+  parsed=parse_structured(out.getvalue(),'.docx')
+  self.assertNotIn('docx_images_unchecked',parsed['quality_flags'])
+  res=propose('谈判采购文件.docx',parsed)
+  self.assertEqual(res['role'],'tender_template')
+  self.assertFalse(res['needs_review'],res['reasons'])

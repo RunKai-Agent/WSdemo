@@ -82,13 +82,43 @@ def extract_file_metadata(raw:bytes|Path,extension:str):
       if value and str(value).strip():result['fields'][label]={'value':str(value).strip()[:2000],'location':f'DOC SummaryInformation PIDSI_{"AUTHOR" if pid==4 else "LASTAUTHOR" if pid==8 else "APPNAME"}'}
   elif extension in ('.docx','.doc'):
    from .docx_parser import safe_zip,xml_read
+   import hashlib
    with safe_zip(raw) as archive:
-    if 'docProps/core.xml' in archive.namelist():
+    namelist=set(archive.namelist())
+    if 'docProps/core.xml' in namelist:
      core=xml_read(archive,'docProps/core.xml')
      keys={'author':'{http://purl.org/dc/elements/1.1/}creator','last_modified_by':'{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}lastModifiedBy','title':'{http://purl.org/dc/elements/1.1/}title','created':'{http://purl.org/dc/terms/}created','modified':'{http://purl.org/dc/terms/}modified'}
      for label,key in keys.items():
       node=core.find(key)
       if node is not None and node.text and node.text.strip():result['fields'][label]={'value':node.text[:2000],'location':'docProps/core.xml '+label}
+    # Digital forensics: collect Word rsid editing session IDs and embedded raster image hashes.
+    w_ns='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+    rsids=set()
+    if 'word/settings.xml' in namelist:
+     try:
+      settings_root=xml_read(archive,'word/settings.xml')
+      for node in settings_root.iter(w_ns+'rsid'):
+       val=node.get(w_ns+'val','')
+       if len(val)==8:rsids.add(val.upper())
+     except ValueError:pass
+    if 'word/document.xml' in namelist:
+     try:
+      doc_root=xml_read(archive,'word/document.xml')
+      for node in doc_root.iter():
+       for attr in (w_ns+'rsidR',w_ns+'rsidRPr',w_ns+'rsidP'):
+        val=node.get(attr,'')
+        if len(val)==8:rsids.add(val.upper())
+        if len(rsids)>=500:break
+       if len(rsids)>=500:break
+     except ValueError:pass
+    img_hashes=set()
+    for name in sorted(namelist):
+     if name.startswith('word/media/') and not name.endswith('/') and not name.lower().endswith(('.wmf','.emf')):
+      blob=archive.read(name)
+      if len(blob)>=2048:
+       img_hashes.add(hashlib.sha256(blob).hexdigest())
+    if rsids or img_hashes:
+     result['forensics']={'rsids':sorted(rsids),'image_hashes':sorted(img_hashes)}
   elif extension=='.xlsx':
    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
     if sum(z.file_size for z in archive.infolist())>100*1024*1024:raise ValueError('表格解压后超过100 MB')

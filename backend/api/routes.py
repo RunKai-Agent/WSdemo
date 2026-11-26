@@ -304,15 +304,15 @@ def file(fid:str,download:bool=False):
  with db() as c:row=c.execute('SELECT name,kind FROM files WHERE id=?',(fid,)).fetchone()
  source = ROOT / 'data' / fid
  if not re.fullmatch(r'[0-9a-f]{12}',fid) or not row or source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to((ROOT / 'data').resolve()): raise HTTPException(404,'文件不存在')
- return FileResponse(source,media_type={'.pdf':'application/pdf','.doc':'application/msword','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}.get(row['kind'],'application/octet-stream'),filename=row['name'],content_disposition_type='attachment' if download else 'inline')
+ return FileResponse(source,media_type={'.pdf':'application/pdf','.doc':'application/msword','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xls':'application/vnd.ms-excel','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.bmp':'image/bmp','.tif':'image/tiff','.tiff':'image/tiff'}.get(row['kind'],'application/octet-stream'),filename=row['name'],content_disposition_type='attachment' if download else 'inline')
 
 @router.get('/api/files/{fid}/image-preview')
 def image_preview(fid:str):
- from backend.ingestion.structured import normalized_image
+ from backend.ingestion.structured import normalized_image,IMAGE_EXTENSIONS
  if not re.fullmatch(r'[0-9a-f]{12}',fid):raise HTTPException(404,'文件不存在')
  with db() as c:row=c.execute('SELECT sha,kind FROM files WHERE id=?',(fid,)).fetchone()
  path=ROOT/'data'/fid
- if not row or row['kind'] not in ('.png','.jpg','.jpeg') or path.is_symlink() or not path.is_file():raise HTTPException(404,'图片不存在')
+ if not row or row['kind'] not in IMAGE_EXTENSIONS or path.is_symlink() or not path.is_file():raise HTTPException(404,'图片不存在')
  raw=path.read_bytes()
  if hashlib.sha256(raw).hexdigest()!=row['sha']:raise HTTPException(409,'原件哈希不匹配')
  try:

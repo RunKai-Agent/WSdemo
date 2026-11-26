@@ -95,7 +95,7 @@ class P2ApiTests(unittest.TestCase):
    c.execute("CREATE TABLE IF NOT EXISTS material_sources(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,file_id TEXT NOT NULL,revision INTEGER NOT NULL,kind TEXT NOT NULL,file_sha TEXT NOT NULL,payload_json TEXT NOT NULL)")
    c.execute("INSERT INTO material_sources VALUES('s1',?,?,1,'region','sha',?)",(cid,fid,json.dumps({'image_hash':region_hash})))
    c.execute("CREATE TABLE IF NOT EXISTS agent_runs(id TEXT PRIMARY KEY,case_id TEXT NOT NULL,material_revision INTEGER NOT NULL,thread_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL)")
-   c.execute("INSERT INTO agent_runs VALUES('run1',?,1,'thread-1','completed')",(cid,))
+   c.execute("INSERT INTO agent_runs(id,case_id,material_revision,thread_id,status) VALUES('run1',?,1,'thread-1','completed')",(cid,))
   idx_path=self.root/'data'/'s9-text-index.sqlite'
   with sqlite3.connect(idx_path) as ac:
    ac.execute('CREATE TABLE IF NOT EXISTS content_index(key TEXT PRIMARY KEY,kind TEXT NOT NULL,payload BLOB NOT NULL,used REAL NOT NULL)')

@@ -37,7 +37,9 @@ def discovery_sources(sources,query,search_rows,fact_rows):
  by_section={}
  for src in sources:
   if src['role'] not in ('supplement','bid','quote'):continue
-  payload=src['payload'];text=payload['text']
+  payload=src['payload']
+  if payload.get('is_template'):continue
+  text=payload['text']
   topics=tuple(i for i,words in enumerate(DISCOVERY_TERMS) if any(word in text for word in words))
   if not topics:continue
   requested=any(term in src['name'] for term in terms)
@@ -104,6 +106,35 @@ def prepare(s):
  if prior and (not json.loads(prior[0]).get('material_discovery',{}).get('deferred') or json.loads(prior[0]).get('budget_batch',1)==batch):
   result=json.loads(prior[0]);updated={h['id']:h for h in s.get('hypotheses',[])};result['hypotheses']=[updated.get(h['id'],h) for h in result['hypotheses']];return result
  tasks=list(s.get('hypotheses',[]));all_ids=set(s.get('evidence_ids',[]));publications=store.current(cid,key)
+ # P2-4: Wire multi-dimension gang clusters and hidden entity bridges from screening at HIGH PRIORITY
+ # (placed directly after any explicit user request tasks, ahead of ordinary single-point tasks).
+ snapshot=json.loads(run.get('screen_json') or '{}')
+ gang_tasks=[]
+ for group in snapshot.get('results',[]):
+  if group.get('tool')!='entity_correlation_graph':continue
+  for cand in group.get('findings_candidates',[]):
+   if cand.get('kind') not in ('gang_cluster','hidden_bridge_link'):continue
+   c_evs=[e for e in cand.get('evidence_ids',[]) if e]
+   if not c_evs:continue
+   gid=store.digest(['gang',cand.get('kind'),cand.get('lot_id',''),sorted(cand.get('subjects',[]))])[:24]
+   tid='gang-task:'+gid
+   if any(h['id']==tid for h in tasks) or any(h['id']==tid for h in gang_tasks):continue
+   dims='、'.join(cand.get('dimensions',[]))
+   stmt=f"跨维度串联与暗线核查：{cand.get('title','')}（{cand.get('reason','')}）"
+   gang_tasks.append(Hypothesis(
+    id=tid,observation_id=gid,case_id=cid,statement=stmt,scope='business_anomaly',
+    task_kind='discovery',subjects=cand.get('subjects',[]),lot_id=cand.get('lot_id',''),
+    evidence_ids=c_evs,
+    normal_explanations=['招标模板或统一答疑公共要求','合法分包/代理/厂家公开资料','独立巧合或非本次投标历史记录'],
+    unresolved=[f"核查串联维度（{dims or '跨文件实体暗线'}）是否存在共同来源或正常业务解释"],
+    material_revision=run['material_revision'],rule_version=key,
+    inputs={'gang_cluster':cand.get('kind')=='gang_cluster','dimensions':cand.get('dimensions',[]),'coordination':True,'priority':'high'},
+   ).model_dump())
+   all_ids.update(c_evs)
+ if gang_tasks:
+  req_tasks=[h for h in tasks if h.get('task_kind')=='request']
+  other_tasks=[h for h in tasks if h.get('task_kind')!='request']
+  tasks=req_tasks+gang_tasks+other_tasks
  for row in publications:
   all_ids.update(row['evidence_ids'])
   judgment=adjudication.row_decision(cid,row)
@@ -118,8 +149,18 @@ def prepare(s):
     material_revision=run['material_revision'],rule_version=key,
     inputs={'publication':stable,'coordination':True}).model_dump())
    continue
+  if row['reviews'] and row['reviews'][-1]['decision']=='excluded':continue
   if not adjudication.needs_investigation(cid,row,judgment) or row['state'] in ('supported','fact_supported'):continue
   if any(h['id']=='material-task:'+row['stable_key'] for h in tasks):continue
+  # Avoid creating a duplicate material_analysis task when an existing screening task
+  # already covers the exact same underlying evidence passages.
+  parent_ids={store.read_source(cid,e)['payload'].get('parent') for e in row['evidence_ids'] if e.startswith('material:')} - {None}
+  if parent_ids:
+   existing_match=next((h for h in tasks if h.get('task_kind') not in ('material_analysis','discovery') and parent_ids<=set(h.get('evidence_ids',[]))),None)
+   if existing_match is not None:
+    existing_match['evidence_ids']=list(dict.fromkeys([*existing_match['evidence_ids'],*row['evidence_ids']]))
+    existing_match.setdefault('inputs',{}).setdefault('related_publications',[]).append(row['stable_key'])
+    continue
   p=row['payload'];tasks.append(Hypothesis(id='material-task:'+row['stable_key'],observation_id=row['stable_key'],case_id=cid,statement='自动判断具体异常及正常解释：'+p['title']+'；'+p['reason'],scope='business_anomaly',task_kind='material_analysis',evidence_ids=row['evidence_ids'],normal_explanations=['招标模板或公共要求','合法供应商、代理、联合体或历史引用','只能支持材料对应事实，不能据此判断共同编制'],unresolved=['自动核对已提供材料；只有具体异常成立才发布风险'],material_revision=run['material_revision'],rule_version=key,inputs={'publication':row['stable_key']},risk=judgment).model_dump())
  # Combine evidence of the same concrete fact before spending model calls.
  grouped={};kept=[]

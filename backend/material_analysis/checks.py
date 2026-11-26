@@ -10,7 +10,7 @@ def publish(job,kind,title,reason,refs,**extra):
  return store.publish(job['case_id'],job['revision'],job['input_key'],kind,payload,refs)
 
 def text_checks(job,check):
- cid,rev=job['case_id'],job['revision'];items=index.items(cid,rev,'text');templates=[x for x in items if x['role']=='tender_template'];bids=[x for x in items if x['role'] in ('bid','quote','supplement') and x['bidder_id'] and len(x['payload']['text'])>=20]
+ cid,rev=job['case_id'],job['revision'];items=index.items(cid,rev,'text');templates=[x for x in items if x['role']=='tender_template'];bids=[x for x in items if x['role'] in ('bid','quote','supplement') and x['bidder_id'] and len(x['payload']['text'])>=20 and not x['payload'].get('is_template')]
  if not bids:return {'semantic':'没有足够的可比文字材料','semantic_pairs':0}
  all_items=templates+bids;vectors=semantic.embeddings([x['payload'].get('retrieval_text',x['payload']['text']) for x in all_items],check);template_vectors=vectors[:len(templates)];bv=vectors[len(templates):];count=0
  template_matches=np.zeros(len(bids),dtype=bool)
@@ -56,7 +56,7 @@ def common_checks(job,check):
  items=index.items(job['case_id'],job['revision'],'text');template_items=[x for x in items if x['role']=='tender_template'];templates=[x['payload']['text'] for x in template_items];count=0
  from backend.material_analysis.adjudication import candidate_pairs
  lookup={x['id']:x for x in items}
- candidates=[{'ref':x['id'],'file_id':x['file_id'],'bidder':x['bidder_id'],'text':x['payload']['text']} for x in items if x['bidder_id']]
+ candidates=[{'ref':x['id'],'file_id':x['file_id'],'bidder':x['bidder_id'],'text':x['payload']['text']} for x in items if x['bidder_id'] and not x['payload'].get('is_template')]
  for left_item,right_item in candidate_pairs(candidates,('引用文件','参考编号','原项目名称','适用项目')):
   a,b=lookup[left_item['ref']],lookup[right_item['ref']]
   check()

@@ -9,8 +9,10 @@ from tests.test_p2_parser import LINES, distance
 class ImageParserTests(unittest.TestCase):
  def test_invalid_or_disguised_image(self):
   with self.assertRaises(ValueError):parse_structured(b'not an image','.jpg')
-  b=io.BytesIO();Image.new('RGB',(20,20),'white').save(b,format='PNG')
-  with self.assertRaises(ValueError):parse_structured(b.getvalue(),'.jpg')
+  with self.assertRaises(ValueError):parse_structured(b'<html>not an image</html>','.png')
+  # Renamed PNG saved with .jpg extension is safely decoded by actual image format.
+  b=io.BytesIO();Image.new('RGB',(200,200),'white').save(b,format='PNG')
+  parsed=parse_structured(b.getvalue(),'.jpg');self.assertEqual(parsed['pages'][0]['width'],200)
  def test_mixed_pdf_warns(self):
   from unittest.mock import patch
   from reportlab.pdfgen.canvas import Canvas
