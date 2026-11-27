@@ -79,16 +79,76 @@ def common_checks(job,check):
  return {'special_pairs':count}
 
 def visual_checks(job,check):
- items=index.items(job['case_id'],job['revision'],'region');templates=[x for x in items if x['role']=='tender_template'];count=0;checked=0
+ import numpy as np
+ items=index.items(job['case_id'],job['revision'],'region');templates=[x for x in items if x['role']=='tender_template'];count=0;checked=0;skipped_plain=0
  with __import__('backend.db',fromlist=['db']).db() as c:
   from backend.s9.jobs import snapshot
   m=snapshot(c,job['case_id']);lots={x['id']:x['lot_id'] or (m['scope']['lot_id'] if x['bidder_id'] and m['scope']['mode']=='single' else '') for x in m['files']}
- for a,b in itertools.combinations([x for x in items if x['role'] in ('bid','quote','supplement') and x['bidder_id']],2):
+ bid_items=[x for x in items if x['role'] in ('bid','quote','supplement') and x['bidder_id'] and lots.get(x['file_id'])]
+ # Stage 1: O(N) lightweight visual signature (zero SHA-256 or SIFT in loop).
+ lf_cache={}
+ def _lf(sha):
+  if sha not in lf_cache:
+   try:lf_cache[sha]=visual.light_features(sha,verify_hash=False)
+   except (ValueError,OSError):lf_cache[sha]=None
+  return lf_cache[sha]
+ tpl_lf=[(t,lf) for t in templates if (lf:=_lf(t['payload']['image_hash'])) is not None and lf['std']>=8]
+ visual_items=[]
+ exact_by_hash={}
+ for x in bid_items:
   check()
-  if a['file_id']==b['file_id'] or not a['bidder_id'] or a['bidder_id']==b['bidder_id'] or not lots.get(a['file_id']) or lots.get(a['file_id'])!=lots.get(b['file_id']):continue
-  checked+=1;match=visual.compare(a['payload']['image_hash'],b['payload']['image_hash'])
-  if not match['matched']:continue
-  common=any(visual.compare(a['payload']['image_hash'],t['payload']['image_hash'])['matched'] and visual.compare(b['payload']['image_hash'],t['payload']['image_hash'])['matched'] for t in templates)
-  refs=[a['id'],b['id']];payload={'title':'两份材料存在图像对应区域','reason':match['record'],'limitations':['不能据此判断印章真伪、同一签字人或共同扫描设备。','公共图件、厂家资料和合法共同来源仍需核查。',*[q for item in (a,b) for q in item['payload'].get('quality',[]) if re.search(r'[\u3400-\u9fff]',q)]],'comparison':match}
-  store.publish(job['case_id'],job['revision'],job['input_key'],'visual',{**payload,'public_template':common},refs,state='explained' if common else 'candidate');count+=1
- return {'visual_pairs':count,'visual_comparisons':checked,'visual_scope':'覆盖可提取图像区域，低纹理/无法提取区域不视为已排除'}
+  sha=x['payload']['image_hash'];lf=_lf(sha)
+  if lf is None or lf['std']<8:continue
+  exact_by_hash.setdefault(sha,[]).append((x,lf))
+  if lf['is_plain_text']:
+   skipped_plain+=1;continue
+  visual_items.append((x,lf))
+ # Stage 2: Vectorized candidate pre-filtering (4-rotation pHash + histogram correlation).
+ candidate_pairs=[]
+ seen_pairs=set()
+ # 2a) O(1) exact hash matches across distinct bidders (even if plain-text).
+ for sha,group in exact_by_hash.items():
+  if len(group)<2:continue
+  for (a,la),(b,lb) in itertools.combinations(group,2):
+   if a['file_id']==b['file_id'] or a['bidder_id']==b['bidder_id'] or lots.get(a['file_id'])!=lots.get(b['file_id']):continue
+   pk=(min(a['id'],b['id']),max(a['id'],b['id']))
+   if pk not in seen_pairs:seen_pairs.add(pk);candidate_pairs.append((0,a,b,la,lb))
+ # 2b) Matrix-vectorized perceptual + histogram recall on true visual items.
+ n_vis=len(visual_items)
+ if n_vis>=2:
+  pm0=np.stack([lf['pm1'][0] for _,lf in visual_items],axis=0)
+  min_dist=np.full((n_vis,n_vis),64.0,dtype=np.float32)
+  for r in range(4):
+   pmr=np.stack([lf['pm1'][r] for _,lf in visual_items],axis=0)
+   d=(64.0-(pm0@pmr.T))*0.5
+   np.minimum(min_dist,d,out=min_dist)
+  hz=np.stack([lf['hist_z'] for _,lf in visual_items],axis=0)
+  hcorr=hz@hz.T
+  iu,ju=np.triu_indices(n_vis,k=1)
+  mask=(min_dist[iu,ju]<=26.0)|(hcorr[iu,ju]>=0.85)
+  for i,j in zip(iu[mask].tolist(),ju[mask].tolist()):
+   a,la=visual_items[i];b,lb=visual_items[j]
+   if a['file_id']==b['file_id'] or a['bidder_id']==b['bidder_id'] or lots.get(a['file_id'])!=lots.get(b['file_id']):continue
+   pk=(min(a['id'],b['id']),max(a['id'],b['id']))
+   if pk not in seen_pairs:seen_pairs.add(pk);candidate_pairs.append((float(min_dist[i,j]),a,b,la,lb))
+ # Sort closest candidates first; cap geometric verifications to keep large cases bounded.
+ candidate_pairs.sort(key=lambda row:row[0])
+ MAX_SIFT_VERIFY=4000
+ verified_ok={}
+ def _verify_once(sha):
+  if sha not in verified_ok:verified_ok[sha]=visual.verify_region(sha)
+  return verified_ok[sha]
+ try:
+  for _,a,b,la,lb in candidate_pairs[:MAX_SIFT_VERIFY]:
+   check();checked+=1
+   sa,sb=a['payload']['image_hash'],b['payload']['image_hash']
+   match=visual.compare_pair(sa,sb,la,lb)
+   if not match['matched']:continue
+   # Stage 3: Verify cryptographic integrity ONLY on confirmed matches before publishing.
+   if not (_verify_once(sa) and _verify_once(sb)):continue
+   common=any(visual.compare_pair(sa,t['payload']['image_hash'],la,lt)['matched'] and visual.compare_pair(sb,t['payload']['image_hash'],lb,lt)['matched'] for t,lt in tpl_lf if _verify_once(t['payload']['image_hash']))
+   refs=[a['id'],b['id']];payload={'title':'两份材料存在图像对应区域','reason':match['record'],'limitations':['不能据此判断印章真伪、同一签字人或共同扫描设备。','公共图件、厂家资料和合法共同来源仍需核查。',*[q for item in (a,b) for q in item['payload'].get('quality',[]) if re.search(r'[\u3400-\u9fff]',q)]],'comparison':match}
+   store.publish(job['case_id'],job['revision'],job['input_key'],'visual',{**payload,'public_template':common},refs,state='explained' if common else 'candidate');count+=1
+ finally:
+  visual.clear_cache()
+ return {'visual_pairs':count,'visual_comparisons':checked,'visual_plain_text_skipped':skipped_plain,'visual_scope':'覆盖可提取图像区域，低纹理/纯黑白文字扫描页或无法提取区域不视为已排除'}

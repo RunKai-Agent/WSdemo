@@ -100,12 +100,20 @@ def grouped_coordination(refs, statement, tasks):
 def prepare(s):
  from backend.agent import store as runs
  from backend.agent.model import call_json
- run=runs.check_run(s['run_id']);cid=run['case_id'];job=jobs.run_sync(cid,lambda:runs.check_run(s['run_id']));key=job['input_key']
- with db() as c:
-  prior=c.execute('SELECT result_json FROM material_explorations WHERE run_id=? AND input_key=?',(s['run_id'],key)).fetchone();batch=max(1,c.execute('SELECT COUNT(*) FROM agent_budget_batches WHERE run_id=?',(s['run_id'],)).fetchone()[0])
- if prior and (not json.loads(prior[0]).get('material_discovery',{}).get('deferred') or json.loads(prior[0]).get('budget_batch',1)==batch):
-  result=json.loads(prior[0]);updated={h['id']:h for h in s.get('hypotheses',[])};result['hypotheses']=[updated.get(h['id'],h) for h in result['hypotheses']];return result
- tasks=list(s.get('hypotheses',[]));all_ids=set(s.get('evidence_ids',[]));publications=store.current(cid,key)
+ run=runs.check_run(s['run_id']);cid=run['case_id']
+ degraded_reason=None
+ try:
+  job=jobs.run_sync(cid,lambda:runs.check_run(s['run_id']));key=job['input_key']
+ except RuntimeError as exc:
+  if str(exc) not in ('analysis_failed','analysis_not_ready','semantic_model_not_ready'):raise
+  degraded_reason=str(exc);key=''
+  runs.emit(s['run_id'],'material_analysis_degraded',{'reason':degraded_reason,'notice':'材料视觉/语义辅助分析未完成，本次深度调查仅基于规则初筛与原文核查，未覆盖图像复用核查。'})
+ if key:
+  with db() as c:
+   prior=c.execute('SELECT result_json FROM material_explorations WHERE run_id=? AND input_key=?',(s['run_id'],key)).fetchone();batch=max(1,c.execute('SELECT COUNT(*) FROM agent_budget_batches WHERE run_id=?',(s['run_id'],)).fetchone()[0])
+  if prior and (not json.loads(prior[0]).get('material_discovery',{}).get('deferred') or json.loads(prior[0]).get('budget_batch',1)==batch):
+   result=json.loads(prior[0]);updated={h['id']:h for h in s.get('hypotheses',[])};result['hypotheses']=[updated.get(h['id'],h) for h in result['hypotheses']];return result
+ tasks=list(s.get('hypotheses',[]));all_ids=set(s.get('evidence_ids',[]));publications=store.current(cid,key) if key else []
  # P2-4: Wire multi-dimension gang clusters and hidden entity bridges from screening at HIGH PRIORITY
  # (placed directly after any explicit user request tasks, ahead of ordinary single-point tasks).
  snapshot=json.loads(run.get('screen_json') or '{}')
@@ -135,6 +143,8 @@ def prepare(s):
   req_tasks=[h for h in tasks if h.get('task_kind')=='request']
   other_tasks=[h for h in tasks if h.get('task_kind')!='request']
   tasks=req_tasks+gang_tasks+other_tasks
+ if degraded_reason:
+  return {'hypotheses':tasks,'evidence_ids':sorted(all_ids),'material_discovery':{'checked':False,'degraded':True,'reason':degraded_reason,'notice':'材料视觉/语义辅助分析未完成，本次深度调查仅基于规则初筛与原文核查，未覆盖图像复用核查。'}}
  for row in publications:
   all_ids.update(row['evidence_ids'])
   judgment=adjudication.row_decision(cid,row)

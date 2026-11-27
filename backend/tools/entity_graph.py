@@ -22,6 +22,19 @@ _TOOL_DIM = {
     'entity_graph': '跨文件实体暗线',
 }
 
+# Strong objective dimensions that warrant a multi-party cluster even on a single dimension
+# when >=3 distinct bidders form a connected component; weak text-only dimensions require
+# corroboration from >=2 independent dimensions to avoid amplifying single-dimension noise.
+_STRONG_DIMS = frozenset((
+    '数字取证',
+    '报价规律',
+    '多方阶梯/控价',
+    '实体关联',
+    '保证金同源',
+    '主体错置',
+    '跨文件实体暗线',
+))
+
 
 def _extract_entities(text: str) -> list[tuple[str, str]]:
     found = []
@@ -118,6 +131,8 @@ def build_entity_graph(docs: list[dict], screen_results: list[dict], revision: i
         if not dim:
             continue
         for cand in group.get('findings_candidates', []):
+            if cand.get('support_only'):
+                continue
             subjects = sorted({s for s in (cand.get('subjects') or []) if s})
             if len(subjects) < 2:
                 # Try extracting subjects from quote items or file facts if not directly set.
@@ -168,8 +183,15 @@ def build_entity_graph(docs: list[dict], screen_results: list[dict], revision: i
             for a, b in combinations(comp, 2):
                 comp_sigs.extend(pair_signals.get((lot, frozenset((a, b))), []))
             dims = sorted({s['dimension'] for s in comp_sigs})
-            if len(dims) >= 2 or len(comp) >= 3:
+            is_cross_dim = len(dims) >= 2
+            is_strong_single_dim = len(dims) == 1 and dims[0] in _STRONG_DIMS and len(comp) >= 3
+            if is_cross_dim or is_strong_single_dim:
                 evs = list(dict.fromkeys(e for s in comp_sigs for e in s.get('evidence_ids', [])))
+                title = (
+                    f"{'、'.join(comp)} 存在跨 {len(dims)} 个维度的多点风险串联"
+                    if is_cross_dim
+                    else f"{'、'.join(comp)} 存在多方同维度客观关联（{dims[0]}）"
+                )
                 gang_clusters.append({
                     'kind': 'gang_cluster',
                     'rule_id': 'R08',
@@ -178,7 +200,7 @@ def build_entity_graph(docs: list[dict], screen_results: list[dict], revision: i
                     'dimensions': dims,
                     'signal_count': len(comp_sigs),
                     'signals': [{'dimension': s['dimension'], 'tool': s['tool'], 'title': s['title']} for s in comp_sigs[:15]],
-                    'title': f"{'、'.join(comp)} 存在跨 {len(dims)} 个维度的多点风险串联",
+                    'title': title,
                     'reason': f"关联维度：{'、'.join(dims)}（共 {len(comp_sigs)} 条单点信号串联），建议深度调查核查共同来源与正常解释。",
                     'evidence_ids': evs[:40],
                 })

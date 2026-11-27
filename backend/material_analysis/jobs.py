@@ -58,6 +58,9 @@ def work(ident,stop=None,caller_check=None):
    with db() as c:c.execute("UPDATE material_analysis_jobs SET status=?,error=?,updated=? WHERE id=? AND status='running'",('failed' if coverage.get('semantic_unavailable') else 'completed','semantic_model_not_ready' if coverage.get('semantic_unavailable') else None,time.time(),ident))
   except Exception as exc:
    code=str(exc) if str(exc) in ('semantic_model_not_ready','materials_changed','cancelled','service_stopped','caller_stopped','invalid_evidence_reference') else 'analysis_failed'
+   if code=='analysis_failed':
+    import logging
+    logging.getLogger(__name__).exception('material_analysis_failed job=%s case=%s phase=%s',ident,row['case_id'],row['phase'])
    with db() as c:c.execute("UPDATE material_analysis_jobs SET status=?,error=?,coverage_json=?,updated=? WHERE id=? AND status='running'",('queued' if code in ('service_stopped','caller_stopped') else 'failed',code,store.dumps(coverage),time.time(),ident))
 
 def run_sync(cid,check=lambda:None):

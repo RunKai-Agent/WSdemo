@@ -149,8 +149,23 @@ def records_for_case(case_id):
 
 # Only explicit, same-line labels are interpreted. Extracted values are unverified.
 ROLE_LABELS={'授权代理人':'authorization_agent','委托代理人':'authorization_agent','被授权人':'authorization_agent','项目经理':'project_manager','项目负责人':'project_lead','技术负责人':'technical_lead','安全员':'safety_officer','施工员':'construction_officer','质量员':'quality_officer'}
-ROLE_PATTERN=re.compile(r'(授权代理人|委托代理人|被授权人|项目经理|项目负责人|技术负责人|安全员|施工员|质量员)\s*[:：]\s*([\u4e00-\u9fff·]{2,8})(?=$|[\s，,；;。])')
+ROLE_PATTERN=re.compile(r'(授权代理人|委托代理人|被授权人|项目经理|项目负责人|技术负责人|安全员|施工员|质量员)\s*[:：]\s*([\u4e00-\u9fff·•]{2,15})(?=$|[\s，,；;。（(])')
 ORGANIZATION_PATTERN=re.compile(r'(受托单位|受托机构|委托代理机构)\s*[:：]\s*([^\n，,；;]{4,80})')
+_NAME_RIGHT_BOUNDARY=re.compile(r'(?:签字或盖章|签字并盖章|签名或盖章|签字|签名|签章|盖章|印章|公章|日期|电话|手机|联系|身份|证件|职务|授权|委托|单位|名称|地址|邮箱|性别|年龄|或盖章|（|\(|：|:).*$')
+_NAME_PLACEHOLDERS=frozenset(('签字','签名','盖章','印章','公章','待填','待填写','详见','见附表','无','略','同上','本人','法定代表人','授权代表','委托代理人','授权代理人','被授权人','项目经理','项目负责人'))
+
+def clean_person_name(raw:str)->str:
+ """Truncate trailing bid-form cue words and validate Chinese / ethnic-minority person name."""
+ text=re.sub(r'\s+','',str(raw or '')).replace('•','·')
+ text=_NAME_RIGHT_BOUNDARY.sub('',text).strip('·')
+ if not text or text in _NAME_PLACEHOLDERS:return ''
+ if '·' in text:
+  parts=[p for p in text.split('·') if p]
+  if len(parts)<2 or not (4<=len(text)<=15) or any(not re.fullmatch(r'[\u4e00-\u9fff]{2,8}',p) for p in parts):return ''
+  return '·'.join(parts)
+ if not re.fullmatch(r'[\u4e00-\u9fff]{2,4}',text):return ''
+ return text
+
 def extract_people(documents):
  result=[]
  for document in documents:
@@ -158,7 +173,9 @@ def extract_people(documents):
   from .labelled_fields import field_blocks
   for block in field_blocks(document.get('blocks',[])):
    for match in ROLE_PATTERN.finditer(block.get('text','')):
-    label,name=match.groups()
+    label,raw_name=match.groups()
+    name=clean_person_name(raw_name)
+    if not name:continue
     result.append({'case_id':document['case_id'],'lot_id':document.get('lot_id') or '','bidder_id':document['bidder_id'],'role':ROLE_LABELS[label],'original_role':label,'name':name,'subject_type':'person','source_id':block['source'],'additional_sources':block.get('_label_sources',[]),'source_quality':'ocr_unverified' if block.get('location',{}).get('method')=='ocr' else 'text_unverified','verification_status':'unverified'})
    for match in ORGANIZATION_PATTERN.finditer(block.get('text','')):
     label,name=match.groups();name=name.strip()
@@ -173,7 +190,9 @@ def extract_people(documents):
    name=str(value.get('raw','')).strip() if value else ''
    organization=label in ('受托单位','受托机构','委托代理机构')
    if organization and not (4<=len(name)<=80 and any(name.endswith(x) for x in ('公司','事务所','机构','中心','合伙企业'))):continue
-   if not organization and not re.fullmatch(r'[\u4e00-\u9fff·]{2,8}',name):continue
+   if not organization:
+    name=clean_person_name(name)
+    if not name:continue
    result.append({'case_id':document['case_id'],'lot_id':document.get('lot_id') or '','bidder_id':document['bidder_id'],'role':'authorization_agent' if organization else ROLE_LABELS[label],'original_role':label,'name':name,'subject_type':'organization' if organization else 'person','source_id':value['source'],'additional_sources':[header['source']],'verification_status':'unverified'})
  # Associate separately labelled authorization fields only when the document has
  # one unambiguous handler. Never infer a principal from file ownership alone.

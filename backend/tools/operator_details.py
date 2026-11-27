@@ -126,8 +126,14 @@ def details(snapshot,lookup=None,reviews=None):
    except TypeError:source=lookup(sources[0]) if sources else None
    person=x.get('person') or {}
    if not person and source:
-    m=re.search(r'(委托代理人|授权代理人|被授权人|办理人|项目经理|项目负责人)\s*[:：]\s*([\u4e00-\u9fff·]{2,8})',source.get('excerpt',''))
-    if m:person={'name':m[2],'role':m[1],'bidder_id':source.get('bidder_id','')}
+    from .s8_identity import clean_person_name
+    m=re.search(r'(委托代理人|授权代理人|被授权人|办理人|项目经理|项目负责人)\s*[:：]\s*([\u4e00-\u9fff·•]{2,15})',source.get('excerpt',''))
+    if m and (cleaned:=clean_person_name(m[2])):person={'name':cleaned,'role':m[1],'bidder_id':source.get('bidder_id','')}
+   elif person.get('name'):
+    from .s8_identity import clean_person_name
+    cleaned=clean_person_name(person['name'])
+    if cleaned:person={**person,'name':cleaned}
+    else:person={}
    if not person:continue
    missing=x.get('missing_fields') or []
    # Legacy automatic extraction contains only the role/name. Do not assume a
@@ -191,8 +197,8 @@ def source_lookup(case_id,preload_ids=None):
  def _known_for_file(fid):
   if fid not in file_cache:
    with connection() as c:blocks=[dict(x) for x in c.execute('SELECT id,excerpt FROM evidence_records WHERE case_id=? AND file_id=?',(case_id,fid))]
-   from .s8_identity import ROLE_PATTERN,ROLE_LABELS,HANDLER_ROLES
-   names={m[2] for b in blocks for m in ROLE_PATTERN.finditer(b['excerpt']) if ROLE_LABELS[m[1]] in HANDLER_ROLES}
+   from .s8_identity import ROLE_PATTERN,ROLE_LABELS,HANDLER_ROLES,clean_person_name
+   names={cleaned for b in blocks for m in ROLE_PATTERN.finditer(b['excerpt']) if ROLE_LABELS[m[1]] in HANDLER_ROLES and (cleaned:=clean_person_name(m[2]))}
    found={};refs={}
    if len(names)==1:
     for field,labels in [('principal','委托单位|委托主体|委托人名称|授权委托人'),('authorization_scope','授权事项|授权范围')]:

@@ -16,6 +16,27 @@ _COMMON_BOILERPLATE = frozenset((
     '本项目不接受联合体', '满足采购需求', '符合国家标准', '中华人民共和国',
 ))
 
+# Nationwide statutory certificate / public-declaration boilerplate printed on
+# business licenses, qualification permits, ISO certificates, credit queries, etc.
+# Subtracted at 3-gram level (never drops whole proposal paragraphs that merely mention a license).
+_STATUTORY_BOILERPLATE_PHRASES = (
+    '除依法须经批准的项目外凭营业执照依法自主开展经营活动',
+    '依法须经批准的项目经相关部门批准后方可开展经营活动具体经营项目以相关部门批准文件或许可证件为准',
+    '不得从事国家和本市产业政策禁止和限制类项目的经营活动',
+    '不得从事国家和本地区产业政策禁止和限制类项目的经营活动',
+    '市场主体应当于每年1月1日至6月30日通过国家企业信用信息公示系统报送公示年度报告',
+    '企业应当于每年1月1日至6月30日通过国家企业信用信息公示系统报送公示年度报告',
+    '国家企业信用信息公示系统网址',
+    '统一社会信用代码登记机关市场监督管理局',
+    '本证书有效期自发证之日起',
+    '质量管理体系符合标准环境管理体系符合标准职业健康安全管理体系符合标准',
+    '通过信用中国网站和中国政府采购网查询未被列入失信被执行人重大税收违法失信主体政府采购严重违法失信行为记录名单',
+    '未被列入失信被执行人重大税收违法案件当事人名单政府采购严重违法失信行为记录名单',
+    '本企业郑重声明根据政府采购促进中小企业发展管理办法的规定',
+    '开户许可证基本存款账户编号中国人民银行核准',
+    '建筑业企业资质证书安全生产许可证有效期',
+)
+
 
 def _norm(text: str) -> str:
     return _CLEAN_RE.sub('', str(text or '')).lower()
@@ -25,6 +46,11 @@ def _char_ngrams(norm_text: str, n: int = 3) -> list[str]:
     if len(norm_text) < n:
         return [norm_text] if norm_text else []
     return [norm_text[i:i + n] for i in range(len(norm_text) - n + 1)]
+
+
+_STATUTORY_GRAMS = frozenset(
+    g for phrase in _STATUTORY_BOILERPLATE_PHRASES for g in _char_ngrams(_norm(phrase), 3)
+)
 
 
 def simhash64(text: str) -> int:
@@ -97,7 +123,7 @@ def detect_paraphrase_and_rare_terms(bids: list[dict], templates: list[dict] = (
             if not nt or nt in template_norms:
                 continue
             if len(nt) >= 30:
-                non_tpl = set(_char_ngrams(nt, 3)) - template_grams
+                non_tpl = set(_char_ngrams(nt, 3)) - template_grams - _STATUTORY_GRAMS
                 if len(non_tpl) >= 15:
                     p_list.append({
                         'text': text,
