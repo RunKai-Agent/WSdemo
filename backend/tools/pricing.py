@@ -71,12 +71,22 @@ def compare_quotes(rows_a, rows_b, revision=0, *, parties=None):
         if rs>=threshold:patterns.append('固定比例')
         if ds>=threshold:patterns.append('固定差额')
         if linear and ls>=threshold and not (rs>=threshold or ds>=threshold):patterns.append('线性关系')
-        # P2-3: Pearson correlation catches proportional/linear bid rigging with +/-1-2% jitter.
+        # P2-3: Pearson correlation with dual-metric tightness gate (ratio spread OR normalized
+        # linear residual) so wide-price-range independent quotes don't false-positive while
+        # preserving both proportional jitter (y ≈ k*x) and fixed-offset linear rigging (y ≈ k*x + c).
         pr=_pearson_r([float(x) for x in aa],[float(y) for y in bb])
         if pr is not None:
             metrics['pearson_r']=round(pr,6)
             if pr>=0.995 and not patterns and len(set(aa))>=cfg['linear_min_unique']:
-                patterns.append('分项报价高度线性相关')
+                ratios_f=[float(r) for r in ratios]
+                rm_f=float(rm)
+                ratio_tight=bool(ratios_f) and (sum(abs(r-rm_f)<=0.03*max(abs(rm_f),1e-9) for r in ratios_f)/len(ratios_f))>=0.80
+                resid_tight=False
+                if linear is not None:
+                    sf,inf=float(slope),float(intercept)
+                    resid_tight=(sum(abs(float(y)-(sf*float(x)+inf))/max(abs(float(y)),1.0)<=0.02 for x,y in zip(aa,bb))/len(aa))>=0.80
+                if ratio_tight or resid_tight:
+                    patterns.append('分项报价高度线性相关')
         # P2-3: Excel formula skeleton homology restricted strictly to valid comparable items
         # (excluding rows already rejected for currency/tax/basis mismatch).
         valid_keys={tuple(item['key']) for item in items}
@@ -91,9 +101,11 @@ def compare_quotes(rows_a, rows_b, revision=0, *, parties=None):
     return ToolResult(status='ok',tool='analyze_quote_pattern',version=cfg['version'],material_revision=revision,metrics=metrics,findings_candidates=[{'patterns':patterns,'items':items}] if patterns else [],exclusions=exclusions,coverage=coverage,evidence_ids=evidence,warnings=['演示阈值不是统计显著性证明；共同定额或公开价需核对来源'])
 
 
-def analyze_multi_party_quotes(quote_groups: list[dict], revision: int = 0, control_price: Decimal | None = None) -> ToolResult:
-    """Detect 3+ bidder ladder pricing (arithmetic/geometric) and control-price edge clustering."""
+def analyze_multi_party_quotes(quote_groups: list[dict], revision: int = 0, control_price: Decimal | None = None, control_price_source: str = '') -> ToolResult:
+    """Detect 3+ bidder ladder pricing (arithmetic/geometric, incl. maximal subsets) and control-price edge clustering."""
+    from itertools import combinations
     from .quote_diagnostics import _norm_field
+    _SUMMARY_ROW_RE = re.compile(r'(?:合计|总计|小计|投标总价|总报价)')
     by_lot: dict[str, list[dict]] = {}
     for g in quote_groups:
         lot = str(g.get('lot_id') or '').strip()
@@ -117,6 +129,12 @@ def analyze_multi_party_quotes(quote_groups: list[dict], revision: int = 0, cont
             evs = []
             complete = True
             for r in d.get('rows', []):
+                code_s = str(r.get('code', '') or '').strip()
+                name_s = str(r.get('name', '') or '').strip()
+                spec_s = str(r.get('spec', '') or '').strip()
+                # Ignore grand-total / subtotal summary rows so they don't mark a complete BOQ incomplete.
+                if not code_s and _SUMMARY_ROW_RE.search(name_s or spec_s):
+                    continue
                 base_key = tuple(str(r.get(k, '') or '').strip() for k in ('code', 'spec', 'unit'))
                 curr = _norm_field('currency', r.get('currency'))
                 tax = str(r.get('tax_basis') or '').strip()
@@ -166,43 +184,109 @@ def analyze_multi_party_quotes(quote_groups: list[dict], revision: int = 0, cont
             [(sum(m[k] for k in common_keys), bidder) for bidder, m in bidder_maps.items()],
             key=lambda x: x[0],
         )
-        vals = [float(t) for t, _ in totals]
         bidders = [b for _, b in totals]
-        evs = sorted({e for b in bidders for e in bidder_ev.get(b, [])[:5]})
 
-        # 1) Arithmetic ladder (adjacent diffs nearly equal, CV <= 0.05).
-        diffs = [vals[i + 1] - vals[i] for i in range(len(vals) - 1)]
-        if all(d > 0 for d in diffs):
+        def _check_arithmetic(sub_totals, *, max_cv: float):
+            s_vals = [float(t) for t, _ in sub_totals]
+            diffs = [s_vals[i + 1] - s_vals[i] for i in range(len(s_vals) - 1)]
+            if not all(d > 0 for d in diffs):
+                return None
             mean_d = sum(diffs) / len(diffs)
             std_d = math.sqrt(sum((d - mean_d) ** 2 for d in diffs) / len(diffs))
             cv_d = std_d / mean_d if mean_d > 0 else 1.0
-            if cv_d <= 0.05 and mean_d / max(1.0, vals[0]) >= 0.005:
-                candidates.append({
-                    'kind': 'arithmetic_ladder',
-                    'rule_id': 'R05',
-                    'lot_id': lot,
-                    'subjects': bidders,
-                    'title': f"{'、'.join(bidders)} 呈等差阶梯报价分布",
-                    'reason': f"排序后相邻总价差值高度一致（变异系数 CV={cv_d:.4f}，差值={[round(d, 2) for d in diffs]}）",
-                    'totals': {b: str(t) for t, b in totals},
-                    'evidence_ids': evs,
-                })
-                evidence.update(evs)
+            if cv_d <= max_cv and mean_d / max(1.0, s_vals[0]) >= 0.005:
+                return cv_d, diffs
+            return None
 
-        # 2) Geometric ladder (adjacent ratios nearly equal, spread <= 0.005).
-        ratios = [vals[i + 1] / vals[i] for i in range(len(vals) - 1) if vals[i] > 0]
-        if len(ratios) == len(vals) - 1 and all(r > 1.002 for r in ratios) and (max(ratios) - min(ratios)) <= 0.005:
+        def _check_geometric(sub_totals, *, max_spread: float):
+            s_vals = [float(t) for t, _ in sub_totals]
+            ratios = [s_vals[i + 1] / s_vals[i] for i in range(len(s_vals) - 1) if s_vals[i] > 0]
+            if len(ratios) == len(s_vals) - 1 and all(r > 1.002 for r in ratios) and (max(ratios) - min(ratios)) <= max_spread:
+                return ratios
+            return None
+
+        # 1) Arithmetic ladder: check full set first; if mixed with clean control bidders (4 <= N <= 12),
+        # check maximal subsets >= 3 with strict <=0.5% CV to avoid multiple-testing coincidences.
+        arith_matched_sets: list[set[str]] = []
+        full_a = _check_arithmetic(totals, max_cv=0.05)
+        if full_a is not None:
+            cv_d, diffs = full_a
+            evs = sorted({e for b in bidders for e in bidder_ev.get(b, [])[:5]})
+            candidates.append({
+                'kind': 'arithmetic_ladder',
+                'rule_id': 'R05',
+                'lot_id': lot,
+                'subjects': bidders,
+                'title': f"{'、'.join(bidders)} 呈等差阶梯报价分布",
+                'reason': f"排序后相邻总价差值高度一致（变异系数 CV={cv_d:.4f}，差值={[round(d, 2) for d in diffs]}）",
+                'totals': {b: str(t) for t, b in totals},
+                'evidence_ids': evs,
+            })
+            evidence.update(evs)
+            arith_matched_sets.append(set(bidders))
+        elif 4 <= len(totals) <= 12:
+            for k in range(len(totals) - 1, 2, -1):
+                for sub in combinations(totals, k):
+                    sub_b = [b for _, b in sub]
+                    sub_set = set(sub_b)
+                    if any(sub_set <= prev for prev in arith_matched_sets):
+                        continue
+                    res_a = _check_arithmetic(sub, max_cv=0.005)
+                    if res_a is not None:
+                        cv_d, diffs = res_a
+                        evs = sorted({e for b in sub_b for e in bidder_ev.get(b, [])[:5]})
+                        candidates.append({
+                            'kind': 'arithmetic_ladder',
+                            'rule_id': 'R05',
+                            'lot_id': lot,
+                            'subjects': sub_b,
+                            'title': f"{'、'.join(sub_b)} 呈等差阶梯报价分布",
+                            'reason': f"在同标段 {len(totals)} 家报价中，该 {len(sub_b)} 家子集排序后相邻总价差值高度一致（变异系数 CV={cv_d:.4f}，差值={[round(d, 2) for d in diffs]}）",
+                            'totals': {b: str(t) for t, b in sub},
+                            'evidence_ids': evs,
+                        })
+                        evidence.update(evs)
+                        arith_matched_sets.append(sub_set)
+
+        # 2) Geometric ladder: same full-then-strict-maximal-subset strategy.
+        geom_matched_sets: list[set[str]] = []
+        full_g = _check_geometric(totals, max_spread=0.005)
+        if full_g is not None:
+            evs = sorted({e for b in bidders for e in bidder_ev.get(b, [])[:5]})
             candidates.append({
                 'kind': 'geometric_ladder',
                 'rule_id': 'R05',
                 'lot_id': lot,
                 'subjects': bidders,
                 'title': f"{'、'.join(bidders)} 呈等比阶梯报价分布",
-                'reason': f"排序后相邻总价比值高度一致（比值={[round(r, 4) for r in ratios]}）",
+                'reason': f"排序后相邻总价比值高度一致（比值={[round(r, 4) for r in full_g]}）",
                 'totals': {b: str(t) for t, b in totals},
                 'evidence_ids': evs,
             })
             evidence.update(evs)
+            geom_matched_sets.append(set(bidders))
+        elif 4 <= len(totals) <= 12:
+            for k in range(len(totals) - 1, 2, -1):
+                for sub in combinations(totals, k):
+                    sub_b = [b for _, b in sub]
+                    sub_set = set(sub_b)
+                    if any(sub_set <= prev for prev in geom_matched_sets):
+                        continue
+                    res_g = _check_geometric(sub, max_spread=0.002)
+                    if res_g is not None:
+                        evs = sorted({e for b in sub_b for e in bidder_ev.get(b, [])[:5]})
+                        candidates.append({
+                            'kind': 'geometric_ladder',
+                            'rule_id': 'R05',
+                            'lot_id': lot,
+                            'subjects': sub_b,
+                            'title': f"{'、'.join(sub_b)} 呈等比阶梯报价分布",
+                            'reason': f"在同标段 {len(totals)} 家报价中，该 {len(sub_b)} 家子集排序后相邻总价比值高度一致（比值={[round(r, 4) for r in res_g]}）",
+                            'totals': {b: str(t) for t, b in sub},
+                            'evidence_ids': evs,
+                        })
+                        evidence.update(evs)
+                        geom_matched_sets.append(sub_set)
 
         # 3) Control-price edge clustering: compare FULL bid totals (never partial common-key subtotals)
         # against whole-project control_price, requiring complete CNY totals for each bidder.
@@ -219,7 +303,7 @@ def analyze_multi_party_quotes(quote_groups: list[dict], revision: int = 0, cont
             clustered = [(t, b) for t, b in full_totals if 0.975 * cp <= float(t) <= cp]
             if len(clustered) >= 3:
                 c_bidders = [b for _, b in clustered]
-                c_evs = sorted({e for b in c_bidders for e in bidder_ev.get(b, [])[:5]})
+                c_evs = sorted({e for b in c_bidders for e in bidder_ev.get(b, [])[:5]} | ({control_price_source} if control_price_source else set()))
                 candidates.append({
                     'kind': 'control_price_clustering',
                     'rule_id': 'R05',

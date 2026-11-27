@@ -307,17 +307,23 @@ def _assemble_screen(case_id, text_results=None):
  if len(quotes)>=3:
   from .pricing import analyze_multi_party_quotes
   from decimal import Decimal
-  tpl_text='\n'.join(str(b.get('text','')) for b in templates)
-  cp_match=re.search(r'(?:最高(?:投标)?限价|预算金额|控制价)[：:\s]*(?:人民币)?\s*([\d,]+(?:\.\d+)?)\s*(万元|元)?',tpl_text)
-  control_price=None
-  if cp_match:
-   try:
-    cp_val=Decimal(cp_match.group(1).replace(',',''))
-    if cp_match.group(2)=='万元':cp_val*=Decimal('10000')
-    if cp_val>0:control_price=cp_val
-   except Exception:control_price=None
+  # Only auto-extract control price when single-lot AND tender template specifies one unique limit amount.
+  quote_lots={q.get('lot_id') for q in quotes if q.get('lot_id')}
+  control_price=None;control_price_source=''
+  if len(quote_lots)==1:
+   cp_found={}
+   cp_re=re.compile(r'(?:最高(?:投标)?限价|招标控制价|控制价)[：:\s]*(?:人民币)?\s*([\d,]+(?:\.\d+)?)\s*(万元|元)?')
+   for blk in templates:
+    for cp_match in cp_re.finditer(str(blk.get('text',''))):
+     try:
+      cp_val=Decimal(cp_match.group(1).replace(',',''))
+      if cp_match.group(2)=='万元':cp_val*=Decimal('10000')
+      if cp_val>0:cp_found.setdefault(cp_val,str(blk.get('source','') or ''))
+     except Exception:pass
+   if len(cp_found)==1:
+    control_price,control_price_source=next(iter(cp_found.items()))
   mp_groups=[{'bidder_id':q['bidder_id'],'lot_id':q['lot_id'],'rows':quote_rows(q)[0]} for q in quotes]
-  mp_res=analyze_multi_party_quotes(mp_groups,revision,control_price=control_price)
+  mp_res=analyze_multi_party_quotes(mp_groups,revision,control_price=control_price,control_price_source=control_price_source)
   if mp_res.findings_candidates:results.append(mp_res.model_dump())
  if len(bids)>=2:
   from .text_advanced import detect_paraphrase_and_rare_terms
